@@ -28,6 +28,7 @@ import {
   alien01Complete,
   alien01ModelName,
   judgeProvider,
+  judgeProviderRoute,
   ALIEN01_MAX_TEXT_CHARS,
   ALIEN01_PROFILE,
   type RunInfer,
@@ -38,7 +39,7 @@ import { makeEvalCommand as makeRaw } from './eval.js';
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-const ON: JudgeRunnerConfig = { enabled: true, maxCalls: 50, note: null };
+const ON: JudgeRunnerConfig = { enabled: true, maxCalls: 50, note: null, provider: 'alien01' };
 const MODEL = 'anthropic/claude-sonnet-5.5';
 
 /** A stub model: records every request, answers from a script (the last answer repeats). */
@@ -146,6 +147,52 @@ describe('makeModelJudgeFn', () => {
     expect((await pub.judgeFn(input('r1', 'openai/gpt-9'))).infra_ok).toBe(true);
   });
 
+  it('refuses private text through OpenRouter before loadText, the cap and the call', async () => {
+    const m = stub(['{"pass": true}']);
+    let loads = 0;
+    const made = makeModelJudgeFn({
+      complete: m.complete,
+      loadText: async (h) => {
+        loads += 1;
+        return `trace text of ${h}`;
+      },
+      config: { ...ON, provider: 'openrouter' },
+    });
+    const a = await made.judgeFn(input('r1', MODEL));
+    expect(a).toMatchObject({ infra_ok: false, pass: false });
+    expect(a.reason).toMatch(/^judge_route_not_allowed_for_private_text/);
+    expect(m.calls).toHaveLength(0);
+    expect(made.budget.used).toBe(0);
+    expect(loads).toBe(0);
+  });
+
+  it('public text through OpenRouter makes the call', async () => {
+    const m = stub(['{"pass": true}']);
+    const made = makeModelJudgeFn({ complete: m.complete, loadText, config: { ...ON, provider: 'openrouter' }, publicText: true });
+    expect((await made.judgeFn(input('r1', MODEL))).infra_ok).toBe(true);
+    expect(m.calls).toHaveLength(1);
+  });
+
+  it('a fleet model on alien01 or a Claude model on local is called', async () => {
+    const fleet = stub(['{"pass": true}']);
+    const alien = makeModelJudgeFn({ complete: fleet.complete, loadText, config: { ...ON, provider: 'alien01' } });
+    expect((await alien.judgeFn(input('r1', MODEL))).infra_ok).toBe(true);
+    expect(fleet.calls).toHaveLength(1);
+    const local = stub(['{"pass": true}']);
+    const made = makeModelJudgeFn({ complete: local.complete, loadText, config: { ...ON, provider: 'local' } });
+    expect((await made.judgeFn(input('r1', 'anthropic/claude-haiku-5.5'))).infra_ok).toBe(true);
+    expect(local.calls).toHaveLength(1);
+  });
+
+  it('no provider means no route: private text is refused', async () => {
+    const m = stub(['{"pass": true}']);
+    const made = makeModelJudgeFn({ complete: m.complete, loadText, config: { enabled: true, maxCalls: 50, note: null } });
+    const a = await made.judgeFn(input('r1', MODEL));
+    expect(a.infra_ok).toBe(false);
+    expect(a.reason).toMatch(/^judge_route_not_allowed_for_private_text/);
+    expect(m.calls).toHaveLength(0);
+  });
+
   it('an unreadable, empty or too long text makes no call and spends nothing', async () => {
     const m = stub(['{"pass": true}']);
     const bad = (load: (h: string) => Promise<string>) => makeModelJudgeFn({ complete: m.complete, loadText: load, config: ON });
@@ -239,6 +286,20 @@ describe('providers: alien01 is the default, OpenRouter is off by config (Q 20f7
     expect(c.note).toContain('judge_provider_openrouter_off');
     expect(judgeRunnerConfig({ runner: 'on', provider: 'openrouter', allowOpenrouter: true }).enabled).toBe(true);
     expect(judgeRunnerConfig({ runner: 'on', model: LOCAL })).toMatchObject({ enabled: true, provider: 'alien01' });
+  });
+});
+
+describe('judgeProviderRoute: the route of a judge provider', () => {
+  it.each([
+    ['alien01', 'local'],
+    ['local', 'local'],
+    ['openrouter', 'openrouter'],
+  ] as const)('%s -> %s', (provider, route) => {
+    expect(judgeProviderRoute(provider)).toBe(route);
+  });
+
+  it('no provider is unresolved (fail closed)', () => {
+    expect(judgeProviderRoute(undefined)).toBe('unresolved');
   });
 });
 
@@ -339,7 +400,7 @@ describe('tma eval judge calibrate --texts-dir', () => {
   it('is off by default: no model call and no calibration.json', async () => {
     const { repo, texts } = evalRepo();
     const f = fetchCounting(['{"pass": true}']);
-    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--provider', 'openrouter', '--allow-openrouter']);
+    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--public-set', '--provider', 'openrouter', '--allow-openrouter']);
     expect(r.code).toBe(1);
     expect(r.err).toContain('did not measure 4 of 4');
     expect(r.err).not.toContain('k-test');
@@ -349,7 +410,7 @@ describe('tma eval judge calibrate --texts-dir', () => {
   it('on with a cap of 2: two calls, then the command stops measuring and writes nothing', async () => {
     const { repo, texts } = evalRepo();
     const f = fetchCounting(['{"pass": true}']);
-    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--runner', 'on', '--max-calls', '2', '--provider', 'openrouter', '--allow-openrouter']);
+    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--public-set', '--runner', 'on', '--max-calls', '2', '--provider', 'openrouter', '--allow-openrouter']);
     expect(r.code).toBe(1);
     expect(r.err).toContain('did not measure 2 of 4');
     expect(f.calls).toHaveLength(2);
@@ -359,7 +420,7 @@ describe('tma eval judge calibrate --texts-dir', () => {
     const { repo, texts } = evalRepo();
     // labels: t1 true, t2 false, t3 true, t4 false. Answers: pass, fail, fail, pass -> tp 1, tn 1, fn 1, fp 1.
     const f = fetchCounting(['{"pass": true}', '{"pass": false}', '{"pass": false}', '{"pass": true}']);
-    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' }, now: () => new Date('2026-11-17T00:00:00Z') }), repo, texts, ['--runner', 'on', '--max-calls', '4', '--provider', 'openrouter', '--allow-openrouter']);
+    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' }, now: () => new Date('2026-11-17T00:00:00Z') }), repo, texts, ['--public-set', '--runner', 'on', '--max-calls', '4', '--provider', 'openrouter', '--allow-openrouter']);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain('judge runner: 4 of 4 model call(s) used');
     expect(r.out).toContain('tp 1 fn 1 tn 1 fp 1');
@@ -369,15 +430,27 @@ describe('tma eval judge calibrate --texts-dir', () => {
   it('on without a key is an error before any call; a bad cap is off; --runner without --texts-dir is refused', async () => {
     const { repo, texts } = evalRepo();
     const f = fetchCounting(['{"pass": true}']);
-    const noKey = await run(makeRaw({ fetchImpl: f.fetchImpl, env: {} }), repo, texts, ['--runner', 'on', '--provider', 'openrouter', '--allow-openrouter']);
+    const noKey = await run(makeRaw({ fetchImpl: f.fetchImpl, env: {} }), repo, texts, ['--public-set', '--runner', 'on', '--provider', 'openrouter', '--allow-openrouter']);
     expect(noKey.code).toBe(1);
     expect(noKey.err).toContain('OPENROUTER_API_KEY');
-    const badCap = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--runner', 'on', '--max-calls', '0', '--provider', 'openrouter', '--allow-openrouter']);
+    const badCap = await run(makeRaw({ fetchImpl: f.fetchImpl, env: { OPENROUTER_API_KEY: 'k-test' } }), repo, texts, ['--public-set', '--runner', 'on', '--max-calls', '0', '--provider', 'openrouter', '--allow-openrouter']);
     expect(badCap.err).toContain('did not measure 4 of 4');
     expect(f.calls).toHaveLength(0);
     const io = captureIo();
     const code = await makeRaw({ env: {} }).main(['judge', 'calibrate', '--repo', repo, '--judge', 'j-scope', '--version', '1.0.0', '--model', MODEL, '--runner', 'on'], io).catch((e) => (e instanceof CliError ? e.message : 'x'));
     expect(code).toContain('need --texts-dir');
+  });
+
+  it('refuses OpenRouter on private text before the key: no call and no calibration.json', async () => {
+    const { repo, texts } = evalRepo();
+    const f = fetchCounting(['{"pass": true}']);
+    const r = await run(makeRaw({ fetchImpl: f.fetchImpl, env: {} }), repo, texts, ['--runner', 'on', '--provider', 'openrouter', '--allow-openrouter']);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/judge_route_not_allowed_for_private_text/);
+    expect(r.err).not.toContain('OPENROUTER_API_KEY');
+    expect(f.calls).toHaveLength(0);
+    const { existsSync } = await import('node:fs');
+    expect(existsSync(join(repo, 'judges', 'j-scope', '1.0.0', 'calibration.json'))).toBe(false);
   });
 
   it('the default route is alien01: with --runner on and no --alien01-cmd it is an error before any call', async () => {
@@ -425,8 +498,14 @@ describe('tma eval judge calibrate --texts-dir', () => {
     expect(or.code).toBe(1);
     expect(or.out).toContain('judge_provider_openrouter_off');
     expect(or.out).not.toContain('k-test');
-    const orAllowed = await dry(['--model', MODEL, '--runner', 'on', '--provider', 'openrouter', '--allow-openrouter']);
+    const orAllowed = await dry(['--model', MODEL, '--runner', 'on', '--provider', 'openrouter', '--allow-openrouter', '--public-set']);
     expect(orAllowed.code).toBe(0);
+    const routeRefused = await dry(['--model', MODEL, '--runner', 'on', '--provider', 'openrouter', '--allow-openrouter']);
+    expect(routeRefused.code).toBe(1);
+    expect(routeRefused.out).toContain('refused: judge_route_not_allowed_for_private_text');
+    expect(routeRefused.out).not.toContain('k-test');
+    expect(f.calls).toHaveLength(0);
+    expect(ran).toBe(0);
     const nonLocal = await dry(['--model', MODEL, '--runner', 'on', '--alien01-cmd', '/x/run.sh']);
     expect(nonLocal.code).toBe(1);
     expect(nonLocal.out).toContain('judge_provider_alien01_model');

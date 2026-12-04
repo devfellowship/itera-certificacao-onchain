@@ -1,12 +1,15 @@
 // Tests of the A11 executor-model helper (plan 20261112-tma-c7-model-comparison-per-use-case, TMA-EXECUTOR-MODEL-A11).
 // The list is ADR-1 of 20261112-dfl-os-eval-cases-from-real-tasks: Q1 = B (fleet Claude, local), Q 9d3a68ce = A (z.ai),
 // Q 7c570836 = A (Codex), Q e7cf56b1 = A (OpenCode Go). Anything else is refused: the list fails closed.
-// Mutation proof: make privateTextExecutorAllowed return true -> the refused table goes red;
-// drop the Codex or the z.ai branch -> the allowed table goes red.
+// The route half (TMA-PRIVATE-ROUTE-GUARD): the id and the route that carries the call must both be A11 readers.
+// Mutation proof: make privateTextExecutorModelAllowed return true -> the refused table goes red;
+// drop the Codex or the z.ai branch -> the allowed table goes red; make privateTextRouteAllowed always true or drop
+// the route check -> the route tests go red.
 import { describe, expect, it } from 'vitest';
 import { CliError } from '../env.js';
-import { assertExecutorModelAllowed, privateTextExecutorAllowed } from './executor-model.js';
+import { assertExecutorModelAllowed, privateTextExecutorAllowed, privateTextExecutorModelAllowed } from './executor-model.js';
 import { PRIVATE_TEXT_JUDGE_MODELS } from './judge.js';
+import { PRIVATE_TEXT_ROUTES } from './private-route.js';
 
 describe('privateTextExecutorAllowed', () => {
   it.each([
@@ -33,8 +36,8 @@ describe('privateTextExecutorAllowed', () => {
     'opencode-go/deepseek-v4.1-flash',
     'opencode-go/glm-5.3',
   ])('allows %s', (model) => {
-    expect(privateTextExecutorAllowed(model)).toBe(true);
-    expect(() => assertExecutorModelAllowed(model)).not.toThrow();
+    expect(privateTextExecutorModelAllowed(model)).toBe(true);
+    expect(() => assertExecutorModelAllowed(model, { route: 'anthropic' })).not.toThrow();
   });
 
   it.each([
@@ -58,13 +61,13 @@ describe('privateTextExecutorAllowed', () => {
     '',
     'zai/glm-5.3\nopenai/gpt-4o',
   ])('refuses %j', (model) => {
-    expect(privateTextExecutorAllowed(model)).toBe(false);
-    expect(() => assertExecutorModelAllowed(model)).toThrow(CliError);
-    expect(() => assertExecutorModelAllowed(model)).toThrow(/^executor_model_not_allowed_for_private_text: /);
+    expect(privateTextExecutorModelAllowed(model)).toBe(false);
+    expect(() => assertExecutorModelAllowed(model, { route: 'anthropic' })).toThrow(CliError);
+    expect(() => assertExecutorModelAllowed(model, { route: 'anthropic' })).toThrow(/^executor_model_not_allowed_for_private_text: /);
   });
 
   it('every judge model of A11 Q1 = B may also be an executor', () => {
-    for (const m of PRIVATE_TEXT_JUDGE_MODELS) expect(privateTextExecutorAllowed(m), m).toBe(true);
+    for (const m of PRIVATE_TEXT_JUDGE_MODELS) expect(privateTextExecutorModelAllowed(m), m).toBe(true);
   });
 });
 
@@ -98,5 +101,106 @@ describe('assertExecutorModelAllowed', () => {
     expect(() => assertExecutorModelAllowed('openai/gpt-4o', { publicSet: true })).not.toThrow();
     expect(() => assertExecutorModelAllowed('openai/gpt-4o', { publicSet: false })).toThrow(CliError);
     expect(() => assertExecutorModelAllowed('openai/gpt-4o', {})).toThrow(CliError);
+  });
+});
+
+describe('the route of the call', () => {
+  it('an Anthropic id routed through OpenRouter is refused', () => {
+    expect(privateTextExecutorAllowed('anthropic/claude-sonnet-5.5', 'openrouter')).toBe(false);
+    expect(() => assertExecutorModelAllowed('anthropic/claude-sonnet-5.5', { route: 'openrouter' })).toThrow(/^executor_route_not_allowed_for_private_text: /);
+  });
+
+  it('the same id with no route is refused too: the sandbox route is OpenRouter', () => {
+    expect(privateTextExecutorAllowed('anthropic/claude-sonnet-5.5')).toBe(false);
+    let message = '';
+    try {
+      assertExecutorModelAllowed('anthropic/claude-sonnet-5.5');
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/^executor_route_not_allowed_for_private_text: /);
+    expect(message).toContain('openrouter');
+  });
+
+  it('the same id routed direct passes', () => {
+    for (const route of ['anthropic', 'claude-code']) {
+      expect(privateTextExecutorAllowed('anthropic/claude-sonnet-5.5', route), route).toBe(true);
+      expect(() => assertExecutorModelAllowed('anthropic/claude-sonnet-5.5', { route }), route).not.toThrow();
+    }
+  });
+
+  it('an opencode-go/ id passes with no route and with the opencode-go route', () => {
+    expect(privateTextExecutorAllowed('opencode-go/deepseek-v4.1-flash')).toBe(true);
+    expect(() => assertExecutorModelAllowed('opencode-go/deepseek-v4.1-flash')).not.toThrow();
+    expect(privateTextExecutorAllowed('opencode-go/deepseek-v4.1-flash', 'opencode-go')).toBe(true);
+    expect(() => assertExecutorModelAllowed('opencode-go/deepseek-v4.1-flash', { route: 'opencode-go' })).not.toThrow();
+  });
+
+  it('a declared route wins over the id', () => {
+    expect(privateTextExecutorAllowed('opencode-go/deepseek-v4.1-flash', 'openrouter')).toBe(false);
+    expect(() => assertExecutorModelAllowed('opencode-go/deepseek-v4.1-flash', { route: 'openrouter' })).toThrow(/^executor_route_not_allowed_for_private_text: /);
+  });
+
+  it('in the sandbox only opencode-go ids pass; a declared route of the id passes', () => {
+    const listed: Array<[string, string]> = [
+      ['zai/glm-5.3', 'zai'],
+      ['ollama/qwen3-coder:30b', 'ollama'],
+      ['local/qwen3-coder:30b', 'local'],
+      ['codex/gpt-5.6-sol', 'codex'],
+      ['z-ai/glm-5.3', 'zai'],
+      ['claude-opus-5-5', 'claude-code'],
+    ];
+    for (const [model, route] of listed) {
+      expect(privateTextExecutorAllowed(model), model).toBe(false);
+      expect(() => assertExecutorModelAllowed(model), model).toThrow(/^executor_route_not_allowed_for_private_text: /);
+      expect(privateTextExecutorAllowed(model, route), model).toBe(true);
+      expect(() => assertExecutorModelAllowed(model, { route }), model).not.toThrow();
+    }
+  });
+
+  it('an unlisted route is refused', () => {
+    for (const route of ['', 'minimax', 'unresolved', 'Anthropic', 'openrouter']) {
+      expect(privateTextExecutorAllowed('opencode-go/deepseek-v4.1-flash', route), route).toBe(false);
+      expect(() => assertExecutorModelAllowed('opencode-go/deepseek-v4.1-flash', { route }), route).toThrow(/^executor_route_not_allowed_for_private_text: /);
+    }
+  });
+
+  it('the id check comes first', () => {
+    let message = '';
+    try {
+      assertExecutorModelAllowed('openai/gpt-4o', { route: 'anthropic' });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/^executor_model_not_allowed_for_private_text: openai\/gpt-4o is not on the A11 reader list/);
+  });
+
+  it('an id that the sandbox cannot route is refused as unresolved, and passes with a declared route', () => {
+    expect(privateTextExecutorAllowed('claude-sonnet-5-5[1m]')).toBe(false);
+    let message = '';
+    try {
+      assertExecutorModelAllowed('claude-sonnet-5-5[1m]');
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/^executor_route_not_allowed_for_private_text: /);
+    expect(message).toContain('unresolved');
+    expect(privateTextExecutorAllowed('claude-sonnet-5-5[1m]', 'claude-code')).toBe(true);
+    expect(() => assertExecutorModelAllowed('claude-sonnet-5-5[1m]', { route: 'claude-code' })).not.toThrow();
+  });
+
+  it('publicSet lifts the route check too', () => {
+    expect(() => assertExecutorModelAllowed('anthropic/claude-sonnet-5.5', { publicSet: true, route: 'openrouter' })).not.toThrow();
+  });
+
+  it('the refusal message lists the allowed routes and says that nothing ran', () => {
+    let message = '';
+    try {
+      assertExecutorModelAllowed('anthropic/claude-sonnet-5.5', { route: 'openrouter' });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    for (const route of PRIVATE_TEXT_ROUTES) expect(message, route).toContain(route);
+    expect(message).toMatch(/No model was called and nothing was written/);
   });
 });

@@ -11,8 +11,8 @@
 // `runLibraryGrader` (the runner of `tma eval grader prove`: argv, no shell, minimal child env), here always in
 // a Linux user + network namespace (`unshare -rn --`, no route out); when the host cannot start one, the route
 // answers 503 network_sandbox_unavailable and runs nothing (fail closed). A judge grader
-// is eval/judge.ts `makeJudgeGrader` with the kit's JudgeFn; its model must pass `privateTextModelAllowed`
-// (A11 Q1 = B) and is checked here BEFORE any temp dir, process or judge call.
+// is eval/judge.ts `makeJudgeGrader` with the kit's JudgeFn; its model must pass `privateTextJudgeModelAllowed`
+// and its route must be an A11 route (A11 Q1 = B), checked here BEFORE any temp dir, process or judge call.
 //
 // Request body (JSON, max 256 KB):
 //   { "grader": "<graderId>@<semver>", "output": "<text>", "expected"?: "<text>" }
@@ -32,7 +32,8 @@ import { sha256 } from '../eval/case.js';
 import type { LoadedCase } from '../eval/case.js';
 import { dryRunGrade, DRY_RUN_FORMAT } from '../eval/dry-run.js';
 import type { Grader, GraderOutcome } from '../eval/graders.js';
-import { makeJudgeGrader, privateTextModelAllowed, unconfiguredJudgeFn, type JudgeFn } from '../eval/judge.js';
+import { DEFAULT_JUDGE_ROUTE, judgeRouteRefusal, makeJudgeGrader, privateTextJudgeModelAllowed, unconfiguredJudgeFn, type JudgeFn } from '../eval/judge.js';
+import { privateTextRouteAllowed } from '../eval/private-route.js';
 import { spawn } from 'node:child_process';
 import { libraryManifest, NETWORK_SANDBOX_PREFIX, runLibraryGrader, type GraderSpawn } from '../eval/prove.js';
 import { catalogModelId } from '../eval/upload.js';
@@ -47,6 +48,8 @@ export interface DryRunOptions {
   graderRoot?: string;
   /** The kit's judge path. Default: the kit default (it does not call a model: judge_runner_not_configured). */
   judgeFn?: JudgeFn;
+  /** The route of `judgeFn`; default DEFAULT_JUDGE_ROUTE. */
+  judgeRoute?: string;
   /** Default 60 s; the answer is 504 after it. */
   timeoutMs?: number;
   /** Parent of the temp dirs (default os.tmpdir()). Tests point it at an empty dir to see it stays empty. */
@@ -190,8 +193,8 @@ interface Loaded {
 }
 
 /**
- * Read grader.json and build the kit Grader. A judge whose model is outside A11 Q1 = B is refused HERE, before
- * any temp dir, child process or judge call.
+ * Read grader.json and build the kit Grader. A judge whose model is outside A11 Q1 = B or whose route is not an A11
+ * route is refused HERE, before any temp dir, child process or judge call.
  */
 async function loadGrader(dir: string, req: DryRunRequest, opts: DryRunOptions, timeoutMs: number, outputFile: () => string): Promise<Loaded> {
   const raw = await readFile(join(dir, 'grader.json'), 'utf-8').catch(() => null);
@@ -209,13 +212,15 @@ async function loadGrader(dir: string, req: DryRunRequest, opts: DryRunOptions, 
   if (g.kind === 'judge') {
     if (typeof g.model !== 'string' || g.model.trim() === '') throw new DryRunRefused(422, 'bad_grader_manifest', 'a judge grader.json needs "model"');
     // A11 Q1 = B: only the fleet Claude models or a local ollama/ or local/ model may read private case text.
-    if (!privateTextModelAllowed(g.model)) {
+    if (!privateTextJudgeModelAllowed(g.model)) {
       throw new DryRunRefused(
         422,
         'judge_model_not_allowed',
         `the judge model ${catalogModelId(g.model).slice(0, 80)} is not allowed: a dry run accepts only a fleet Claude model or a local ollama/ or local/ model (A11 Q1 = B)`,
       );
     }
+    const route = opts.judgeRoute ?? DEFAULT_JUDGE_ROUTE;
+    if (!privateTextRouteAllowed(route)) throw new DryRunRefused(422, 'judge_route_not_allowed', judgeRouteRefusal(g.model, route));
     const rubricPath = inside(dir, g.rubric ?? 'rubric.md');
     const rubric = rubricPath ? await readFile(rubricPath, 'utf-8').catch(() => null) : null;
     if (rubric === null) throw new DryRunRefused(422, 'bad_grader_manifest', 'the judge rubric file is missing');
@@ -227,6 +232,7 @@ async function loadGrader(dir: string, req: DryRunRequest, opts: DryRunOptions, 
       model: g.model,
       judgesDir: dirname(dirname(dir)),
       readsPrivateText: true,
+      route,
       judgeFn: opts.judgeFn ?? unconfiguredJudgeFn,
       outputHandle: () => outputFile(),
     });

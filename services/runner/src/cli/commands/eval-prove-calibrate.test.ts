@@ -11,6 +11,7 @@ import { EVALUATOR_VERSION } from '../../../../evaluator/src/runner.js';
 import { defaultSandboxConfig } from '../../sandbox.js';
 import type { Command } from '../command.js';
 import { CliError, sandboxEnv } from '../env.js';
+import { assertJudgeModelAllowed, calibrateJudge } from '../eval/calibrate.js';
 import { calibrationGate, type JudgeFn } from '../eval/judge.js';
 import { API, captureIo, tempEnv } from '../test/fixtures.js';
 import { makeEvalCommand as makeRaw, type EvalCommandDeps } from './eval.js';
@@ -403,6 +404,24 @@ describe('tma eval judge calibrate (C3 T11)', () => {
     const io2 = captureIo();
     expect(await makeEvalCommand({ judgeFn: j.fn }).main(args(repo, 'openai/gpt-9', ['--public-set']), io2), io2.errText()).toBe(0);
     expect(JSON.parse(readFileSync(calFile(repo), 'utf-8')).n_test).toBe(86);
+  });
+
+  // TMA-PRIVATE-ROUTE-GUARD. The CLI asserts the route first; calibrateJudge asserts it again, so a caller that skips the CLI is refused too.
+  // Mutation proof: make calibrateJudge ignore input.route (use DEFAULT_JUDGE_ROUTE) -> this test goes red.
+  it('calibrateJudge refuses a judge route outside A11 on a private set before any label is read; the default route and --public-set pass', async () => {
+    const repo = evalRepo();
+    const j = fakeJudge();
+    const base = { repo, judgeId: 'j-scope', version: '1.0.0', model: 'anthropic/claude-sonnet-5.5', judgeFn: j.fn };
+    await expect(calibrateJudge({ ...base, route: 'openrouter' })).rejects.toThrow(/^judge_route_not_allowed_for_private_text: anthropic\/claude-sonnet-5.5 .*route "openrouter"/);
+    await expect(calibrateJudge({ ...base, route: 'unresolved' })).rejects.toThrow(/^judge_route_not_allowed_for_private_text/);
+    expect(j.seen).toEqual([]);
+    expect(existsSync(calFile(repo))).toBe(false);
+    await expect(calibrateJudge({ ...base, route: 'openrouter', publicSet: true })).resolves.toMatchObject({ measured: { n: 86 } });
+    rmSync(calFile(repo));
+    await expect(calibrateJudge({ ...base })).resolves.toMatchObject({ measured: { n: 86 } });
+    expect(() => assertJudgeModelAllowed('anthropic/claude-sonnet-5.5', 'claude-code')).not.toThrow();
+    expect(() => assertJudgeModelAllowed('openai/gpt-9', 'local')).toThrow(/^judge_model_not_allowed_for_private_text/);
+    expect(() => assertJudgeModelAllowed('anthropic/claude-sonnet-5.5', 'openrouter')).toThrow(/Use --public-set only when the case set is public/);
   });
 
   it('writes nothing when the judge does not measure (the default JudgeFn), or when the splits share an item', async () => {

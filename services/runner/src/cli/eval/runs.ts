@@ -226,8 +226,8 @@ async function writeRun(dir: string, record: RunRecord, patch: string, secret?: 
 
 /**
  * Run one variant `repeat` times on a replay case, grade each run. The case set is private by default: an agent
- * variant whose model is not on the A11 reader list is refused before any key read, file or model call
- * (executor-model.ts). `publicSet` (--public-set) lifts that for a public set.
+ * variant whose model id is not on the A11 reader list, or whose sandbox route is not an A11 reader, is refused
+ * before any key read, file or model call (executor-model.ts). `publicSet` (--public-set) lifts that for a public set.
  */
 export async function runVariant(input: { c: LoadedCase; v: ResolvedVariant; repeat: number; deps: EvalDeps; log: (line: string) => void; publicSet?: boolean }): Promise<{ variantDir: string; summary: VariantSummary }> {
   const { c, v, deps } = input;
@@ -240,7 +240,9 @@ export async function runVariant(input: { c: LoadedCase; v: ResolvedVariant; rep
   const profile = v.file.agent?.profile ?? 'opencode';
   if (v.file.kind === 'agent') {
     checkModelId(v.file.agent!.model);
-    // A11 ADR-1: only a listed model reads a private case. Before the key, the sandbox and the run folder.
+    // A11 ADR-1: only a listed model on an A11 route reads a private case. Before the key, the sandbox and the run folder.
+    // No route is given: the route of a sandbox run is the one of routeOfModel, which the check asks too (private-route.ts
+    // sandboxRouteOf), and it answers "unresolved" for an id that routeOfModel refuses, so the refusal stays a CliError.
     assertExecutorModelAllowed(v.file.agent!.model, { publicSet: input.publicSet });
     if (!builtinProfiles().includes(profile)) throw new CliError(`unknown profile "${profile.slice(0, 40)}": the built-in profiles are ${builtinProfiles().join(', ')}`);
     // The key comes before Docker: a missing key is the first thing the user must fix.

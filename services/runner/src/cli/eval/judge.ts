@@ -11,9 +11,16 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Grader, GraderInput, GraderOutcome } from './graders.js';
+import { PRIVATE_TEXT_ROUTES, privateTextRouteAllowed, routeLabel } from './private-route.js';
 import { catalogModelId } from './upload.js';
 
 export const JUDGE_MIN_RATE = 0.9;
+
+/**
+ * The route of the default judge provider (alien01, the owner's node). A JudgeFn that sends text anywhere else must say
+ * so with its `route`.
+ */
+export const DEFAULT_JUDGE_ROUTE = 'local';
 
 /** A11 Q1 = B: the models a judge may use when it reads private case text (catalog ids). */
 export const PRIVATE_TEXT_JUDGE_MODELS: readonly string[] = [
@@ -25,9 +32,20 @@ export const PRIVATE_TEXT_JUDGE_MODELS: readonly string[] = [
 /** Local models served on the owner's own host: route prefix ollama/ or local/. */
 export const PRIVATE_TEXT_LOCAL_ROUTE = /^(?:ollama|local)\/\S+$/;
 
-export function privateTextModelAllowed(model: string): boolean {
+export function privateTextJudgeModelAllowed(model: string): boolean {
   const id = catalogModelId(model);
   return PRIVATE_TEXT_JUDGE_MODELS.includes(id) || PRIVATE_TEXT_LOCAL_ROUTE.test(id);
+}
+
+/** A private-text judge call needs a model on the list AND a route on PRIVATE_TEXT_ROUTES. */
+export function privateTextModelAllowed(model: string, route: string): boolean {
+  return privateTextJudgeModelAllowed(model) && privateTextRouteAllowed(route);
+}
+
+/** Why the route of a private-text judge call is refused. */
+export function judgeRouteRefusal(model: string, route: string): string {
+  return `judge_route_not_allowed_for_private_text: ${catalogModelId(model).slice(0, 80)} would go through the route ${routeLabel(route)}, which is not an A11 reader. ` +
+    `OpenRouter is not one. Allowed routes: ${PRIVATE_TEXT_ROUTES.join(', ')}.`;
 }
 
 export interface JudgeInput {
@@ -101,6 +119,8 @@ export interface JudgeGraderOptions {
   judgesDir?: string;
   /** The judge reads private case text (default true: fail closed). */
   readsPrivateText?: boolean;
+  /** The route of the JudgeFn; default DEFAULT_JUDGE_ROUTE. */
+  route?: string;
   judgeFn?: JudgeFn;
   /** Handle of the output under judgment given to the JudgeFn. */
   outputHandle?: (input: GraderInput) => string;
@@ -121,8 +141,12 @@ export function makeJudgeGrader(o: JudgeGraderOptions): Grader {
       if (input.executorModel && catalogModelId(input.executorModel) === judgeModel) {
         return refused(`judge_model_equals_executor: the judge model ${judgeModel} is the executor model (a judge must differ from the executor)`);
       }
-      if ((o.readsPrivateText ?? true) && !privateTextModelAllowed(o.model)) {
-        return refused(`judge_model_not_allowed_for_private_text: ${judgeModel} is not a fleet Claude model or a local ollama/ or local/ model (A11 Q1 = B)`);
+      if (o.readsPrivateText ?? true) {
+        if (!privateTextJudgeModelAllowed(o.model)) {
+          return refused(`judge_model_not_allowed_for_private_text: ${judgeModel} is not a fleet Claude model or a local ollama/ or local/ model (A11 Q1 = B)`);
+        }
+        const route = o.route ?? DEFAULT_JUDGE_ROUTE;
+        if (!privateTextRouteAllowed(route)) return refused(judgeRouteRefusal(o.model, route));
       }
       const answer = await judgeFn({ rubric: o.rubric, expected: o.expected, outputHandle: o.outputHandle?.(input) ?? input.runId, model: o.model });
       if (!answer.infra_ok) return refused(answer.reason ?? 'judge did not measure');

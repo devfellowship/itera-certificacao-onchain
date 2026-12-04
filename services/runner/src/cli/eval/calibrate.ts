@@ -15,14 +15,15 @@
 // n_labels counts every split; train and dev are only counted (they are where the rubric is tuned).
 //
 // Fail closed: a private case set (the default) refuses a judge model outside the A11 Q1 = B list
-// (privateTextModelAllowed); --public-set lifts that. A judge answer with infra_ok = false means the
-// judge did not measure: no calibration.json is written. calibration.json holds counts only: no
-// prompt, rubric or item text.
+// (privateTextJudgeModelAllowed) and a route outside PRIVATE_TEXT_ROUTES; --public-set lifts that. A judge
+// answer with infra_ok = false means the judge did not measure: no calibration.json is written.
+// calibration.json holds counts only: no prompt, rubric or item text.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { CliError } from '../env.js';
 import { catalogModelId } from './upload.js';
-import { calibrationGate, privateTextModelAllowed, unconfiguredJudgeFn, type Calibration, type JudgeFn } from './judge.js';
+import { calibrationGate, DEFAULT_JUDGE_ROUTE, judgeRouteRefusal, privateTextJudgeModelAllowed, unconfiguredJudgeFn, type Calibration, type JudgeFn } from './judge.js';
+import { privateTextRouteAllowed } from './private-route.js';
 
 export const SPLITS = ['train', 'dev', 'test'] as const;
 export type Split = (typeof SPLITS)[number];
@@ -114,6 +115,16 @@ async function readSplit(dir: string, split: Split): Promise<LabelRow[] | null> 
   return text === null ? null : parseLabels(text, file);
 }
 
+/** Refuse a private-text judge whose model is off the list or whose route is not an A11 route. */
+export function assertJudgeModelAllowed(model: string, route: string): void {
+  if (!privateTextJudgeModelAllowed(model)) {
+    throw new CliError(`judge_model_not_allowed_for_private_text: ${catalogModelId(model)} is not a fleet Claude model or a local ollama/ or local/ model (A11 Q1 = B). Use --public-set only when the case set is public.`);
+  }
+  if (!privateTextRouteAllowed(route)) {
+    throw new CliError(`${judgeRouteRefusal(model, route)} Use --public-set only when the case set is public.`);
+  }
+}
+
 export async function calibrateJudge(input: {
   /** The eval repo root: sets/ and judges/ live there. */
   repo: string;
@@ -122,6 +133,8 @@ export async function calibrateJudge(input: {
   model: string;
   /** The case set is public: any judge model may read it. Default false (private). */
   publicSet?: boolean;
+  /** The route of the judge call; default DEFAULT_JUDGE_ROUTE. */
+  route?: string;
   /** Overrides: the labels folder and the judges folder. */
   labelsDir?: string;
   judgesDir?: string;
@@ -138,9 +151,7 @@ export async function calibrateJudge(input: {
   if (!/^[A-Za-z0-9_.-]{1,80}$/.test(input.judgeId) || input.judgeId.startsWith('.')) throw new CliError(`bad judge id: ${input.judgeId.slice(0, 80)}`);
   if (!/^[A-Za-z0-9_.+-]{1,40}$/.test(input.version) || input.version.startsWith('.')) throw new CliError(`bad judge version: ${input.version.slice(0, 40)}`);
   // Refuse before any label is read or any judge answer is asked.
-  if (!input.publicSet && !privateTextModelAllowed(input.model)) {
-    throw new CliError(`judge_model_not_allowed_for_private_text: ${catalogModelId(input.model)} is not a fleet Claude model or a local ollama/ or local/ model (A11 Q1 = B). Use --public-set only when the case set is public.`);
-  }
+  if (!input.publicSet) assertJudgeModelAllowed(input.model, input.route ?? DEFAULT_JUDGE_ROUTE);
   const repo = resolve(input.repo);
   const labelsDir = resolve(input.labelsDir ?? join(repo, 'sets', 'calibration', input.judgeId));
   const judgesDir = resolve(input.judgesDir ?? join(repo, 'judges'));

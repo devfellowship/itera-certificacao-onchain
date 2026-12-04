@@ -235,7 +235,11 @@ A `patch` variant calls no model and is not checked.
 `tma route nightly` runs private golden cases with the model of each route and applies the same check.
 A route whose model is off the list gets one `run_error` and runs nothing.
 Give `--public-set` when the case set is public: then any model may run.
-The check reads the model id, not the route that carries the call.
+The check reads the model id and the route that carries the call.
+A private case needs both on their lists.
+The allowed routes are `local`, `ollama`, `anthropic`, `claude-code`, `zai`, `codex` and `opencode-go`.
+In the kit sandbox only an `opencode-go/` model passes, because every other id goes through OpenRouter.
+OpenRouter is not an A11 reader.
 A model is added to the list by a pull request that cites the decision of the owner that allows it.
 
 ## Cap a campaign
@@ -247,7 +251,7 @@ The config holds the hard cap; the ledger next to it counts the runs.
 ```bash
 tma eval campaign init --file ./c7.campaign.json --name c7-build-mcp-tool --max-runs 45 --paid-before 9
 tma eval run --case "$CASE" --variant ./my.variant.json --repeat 3 --campaign ./c7.campaign.json
-tma eval campaign charge --file ./c7.campaign.json --runs 1 --model zai-coding-plan/glm-5.3
+tma eval campaign charge --file ./c7.campaign.json --runs 1 --model zai-coding-plan/glm-5.3 --route zai
 tma eval campaign status --file ./c7.campaign.json
 ```
 
@@ -255,6 +259,7 @@ tma eval campaign status --file ./c7.campaign.json
 The run that would pass `max_runs` is refused with `campaign_cap`, and nothing starts or is written.
 A driver that runs a model outside the kit calls `charge` before each run.
 `charge --model` applies the same private-text reader list as `tma eval run`: a model off the list is refused before the ledger is read or written.
+Give `--route` with the route that the driver uses.
 Give `--public-set` when the case set is public.
 A paid run is a run of a model that is not local and not a fleet Claude model.
 `status` prints the runs against the cap and the paid runs against the 200 of the A11 budget.
@@ -269,7 +274,7 @@ A provider label names the account that pays, for example `claude-code`, `codex`
 
 ```bash
 tma eval campaign init --file ./c7t5.campaign.json --name c7t5 --max-runs 15 --token-cap claude-code=2000000 --token-cap codex=2000000
-tma eval campaign charge --file ./c7t5.campaign.json --runs 1 --model anthropic/claude-sonnet-5.5 --provider claude-code
+tma eval campaign charge --file ./c7t5.campaign.json --runs 1 --model anthropic/claude-sonnet-5.5 --provider claude-code --route claude-code
 tma eval campaign record --file ./c7t5.campaign.json --provider claude-code --tokens-in 52000 --tokens-out 9000 --cache-read 800000 --cache-write 60000
 ```
 
@@ -520,6 +525,9 @@ The case set is private by default.
 The command refuses a model that is not on the private-text list.
 That list holds the fleet Claude models and local `ollama/` or `local/` models.
 `--public-set` lifts this rule when the set is public.
+
+On a private set, the judge model must be on the list and its provider must be a local route.
+OpenRouter is not an A11 reader, so it works only with `--public-set`.
 Other flags: `--labels-dir <dir>` and `--judges-dir <dir>`.
 
 The kit has no model runner wired in this version.

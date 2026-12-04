@@ -248,13 +248,15 @@ function withLock<T>(file: string, fn: () => T): T {
 /**
  * Charges `runs` runs of `model` to the campaign, or refuses and writes nothing. `model` null = no model call.
  * Exactly at the cap is allowed; one over is refused (campaign_cap). A paid total over 200 is refused (paid_cap).
- * The case set is private by default: a model that is not on the A11 reader list (executor-model.ts) is refused
- * before the ledger is read or written, so the driver makes no model call. `publicSet` lifts that for a public set.
+ * The case set is private by default: a model that is not on the A11 reader list (executor-model.ts), or whose
+ * route is not an A11 reader, is refused before the ledger is read or written, so the driver makes no model call.
+ * `route` names the route of a driver that runs the model outside the kit; without it the route is the one of the
+ * kit sandbox. `publicSet` lifts the rule for a public set.
  */
-export function chargeCampaign(file: string, input: { runs: number; model: string | null; provider?: string; now?: Date; tiers?: Tiers; publicSet?: boolean }): CampaignState {
+export function chargeCampaign(file: string, input: { runs: number; model: string | null; provider?: string; route?: string; now?: Date; tiers?: Tiers; publicSet?: boolean }): CampaignState {
   if (!Number.isInteger(input.runs) || input.runs < 1 || input.runs > MAX_CAMPAIGN_RUNS) throw new CliError('runs must be an integer from 1 to 10000');
   if (input.provider !== undefined && !PROVIDER.test(input.provider)) throw new CliError(`provider must match ${PROVIDER.source}`);
-  if (input.model !== null) assertExecutorModelAllowed(input.model, { publicSet: input.publicSet });
+  if (input.model !== null) assertExecutorModelAllowed(input.model, { publicSet: input.publicSet, route: input.route });
   return withLock(file, () => {
     const before = campaignState(file);
     const caps = before.campaign.token_caps;

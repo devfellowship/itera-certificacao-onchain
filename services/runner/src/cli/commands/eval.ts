@@ -29,10 +29,10 @@ import { parsePriceTable, priceFor, type PriceTable } from '../eval/prices.js';
 import { RUN_COST_USAGE, runCostMain } from '../eval/run-cost.js';
 import { dryRunGrade } from '../eval/dry-run.js';
 import { proveGrader } from '../eval/prove.js';
-import { calibrateJudge } from '../eval/calibrate.js';
+import { assertJudgeModelAllowed, calibrateJudge } from '../eval/calibrate.js';
 import { JUDGE_LABELS_USAGE, judgeLabelsMain } from '../eval/calibration-labels.js';
 import type { JudgeFn } from '../eval/judge.js';
-import { ALIEN01_ANSWER_SCHEMA, ALIEN01_MAX_TEXT_CHARS, ALIEN01_RELAY_PROMPT_MAX_BYTES, alien01Complete, judgeRunnerConfig, localCommandComplete, makeModelJudgeFn, openrouterComplete, type RunInfer } from '../eval/judge-runner.js';
+import { ALIEN01_ANSWER_SCHEMA, ALIEN01_MAX_TEXT_CHARS, ALIEN01_RELAY_PROMPT_MAX_BYTES, alien01Complete, judgeProviderRoute, judgeRunnerConfig, localCommandComplete, makeModelJudgeFn, openrouterComplete, type RunInfer } from '../eval/judge-runner.js';
 import { JUDGE_TEXTS_USAGE, judgeTextsMain } from '../eval/judge-texts.js';
 
 /** The deps of the eval command: the run deps plus the judge of `tma eval judge calibrate`. */
@@ -58,6 +58,7 @@ const RUN_USAGE = `usage: tma eval run --case <case dir> --variant <variant.json
   --public-set  the case set is public. The set is private by default: an agent variant whose model is not on the A11
               private-text reader list (a fleet Claude model, a local ollama/ or local/ model, a z.ai GLM model,
               codex/gpt-5.6-sol, an opencode-go/ model) is refused before any model call, and nothing is charged or written.
+              In the kit sandbox only an opencode-go/ model can read a private case, because every other id goes through OpenRouter.
   Output: <case dir>/${CASE_RUNS_DIR}/<variant sha256[:12]>/ (prediction.md, summary.json, one folder per run).
   A variant file (tma-variant/1):
     {"schema":"tma-variant/1","label":"...","kind":"patch","patch":"solution.patch","change_kind":"none","is_baseline":true,"prediction":null}
@@ -67,7 +68,7 @@ const RUN_USAGE = `usage: tma eval run --case <case dir> --variant <variant.json
 
 const CAMPAIGN_USAGE = `usage: tma eval campaign init --file <campaign.json> --name <name> --max-runs <n> [--paid-before <n>] [--token-cap <provider>=<tokens>]...
        tma eval campaign status --file <campaign.json>
-       tma eval campaign charge --file <campaign.json> --runs <n> [--model <model id>] [--provider <label>] [--public-set]
+       tma eval campaign charge --file <campaign.json> --runs <n> [--model <model id>] [--provider <label>] [--route <route>] [--public-set]
        tma eval campaign record --file <campaign.json> --provider <label> --tokens-in <n> --tokens-out <n> [--cache-read <n>] [--cache-write <n>] [--model <model id>]
   A run-count cap for a campaign. A subscription plan bills 0 dollars per run, so a money cap cannot stop it.
   init    writes the config (tma-campaign/1): max_runs is the hard cap; --paid-before is the count of paid runs
@@ -80,6 +81,10 @@ const CAMPAIGN_USAGE = `usage: tma eval campaign init --file <campaign.json> --n
           The case set is private by default: a --model that is not on the A11 private-text reader list is refused
           before the ledger is read or written (executor_model_not_allowed_for_private_text). --public-set lifts
           that when the set is public.
+          --route names the route that carries the model call (local, ollama, anthropic, claude-code, zai, codex or
+          opencode-go). A driver that runs a model outside the kit names it. Without --route the route is the one of
+          the kit sandbox: opencode-go/ ids go to OpenCode Go, every other id goes through OpenRouter, which may not
+          read private text.
   record  writes the tokens of the last charged run of a provider, after the model call (tma-campaign-tokens/1).
   status  prints the runs against the cap, the paid runs against the 200 of the A11 budget and the tokens per
           provider. A paid run is a run of a model that is not local and not a fleet Claude model. The ledger is
@@ -118,6 +123,7 @@ const JUDGE_CALIBRATE_USAGE = `usage: tma eval judge calibrate --judge <id> --ve
                   ${ALIEN01_MAX_TEXT_CHARS} characters, or a prompt over ${ALIEN01_RELAY_PROMPT_MAX_BYTES} bytes (the relay limit), is not
                   measured: fold the texts first with "tma eval judge texts". openrouter: OFF by config (Tainan, Q 20f73d28,
                   2026-11-17): it needs --provider openrouter AND --allow-openrouter, then your OPENROUTER_API_KEY.
+                  On a private set only the local routes (alien01, local) may read the text, so --provider openrouter needs --public-set.
   --dry-run       check the provider, the model and the cap and print the plan. No model call, no label read, no write.
                   Exit 1 when the provider is refused (OpenRouter without --allow-openrouter) or the runner is not on.
   --max-calls     the most model calls of one command (default 50, at most 1000): one call per test item, no retry.
@@ -266,13 +272,14 @@ async function campaignMain(argv: string[], io: Io, deps: EvalDeps): Promise<num
     return 0;
   }
   if (sub === 'charge') {
-    const a = parseArgs(rest, { file: {}, runs: {}, model: {}, provider: {}, 'public-set': { boolean: true } });
+    const a = parseArgs(rest, { file: {}, runs: {}, model: {}, provider: {}, route: {}, 'public-set': { boolean: true } });
     const runs = numberFlag(a, 'runs', { min: 1, max: MAX_CAMPAIGN_RUNS, integer: true });
     if (runs === undefined) throw new CliError(`--runs is required\n${CAMPAIGN_USAGE}`);
     const model = flag(a, 'model');
     if (model !== undefined) checkModelId(model);
     const provider = flag(a, 'provider');
-    const state = chargeCampaign(required(a, 'file', CAMPAIGN_USAGE), { runs, model: model ?? null, provider, now: (deps.now ?? (() => new Date()))(), publicSet: has(a, 'public-set') });
+    const route = flag(a, 'route');
+    const state = chargeCampaign(required(a, 'file', CAMPAIGN_USAGE), { runs, model: model ?? null, provider, route, now: (deps.now ?? (() => new Date()))(), publicSet: has(a, 'public-set') });
     io.out(`charged ${runs} run(s)${model ? ` of ${model}` : ''}${provider ? ` to ${provider}` : ''}`);
     io.out(statusLine(state));
     return 0;
@@ -541,14 +548,24 @@ async function judgeMain(argv: string[], io: Io, deps: EvalCommandDeps): Promise
   const a = parseArgs(rest, { judge: {}, version: {}, model: {}, repo: {}, 'labels-dir': {}, 'judges-dir': {}, 'public-set': { boolean: true }, 'texts-dir': {}, runner: {}, 'max-calls': {}, split: {}, 'verdicts-out': {}, provider: {}, 'alien01-cmd': {}, 'allow-openrouter': { boolean: true }, 'dry-run': { boolean: true } });
   const model = required(a, 'model', JUDGE_CALIBRATE_USAGE);
   const flagsOf = { runner: flag(a, 'runner'), maxCalls: flag(a, 'max-calls'), provider: flag(a, 'provider'), allowOpenrouter: has(a, 'allow-openrouter'), model };
+  const route = judgeProviderRoute(judgeRunnerConfig(flagsOf).provider);
   if (has(a, 'dry-run')) {
     const c = judgeRunnerConfig(flagsOf);
     const cmd = flag(a, 'alien01-cmd');
     io.out(`judge runner plan: provider ${c.provider}, model ${model}, cap ${c.maxCalls} call(s), runner ${c.enabled ? 'on' : 'off'}${c.provider === 'alien01' ? `, infer command ${cmd ? 'given' : 'not given'}` : ''}`);
     if (c.note) io.out(`refused: ${c.note}`);
+    if (!has(a, 'public-set')) {
+      try {
+        assertJudgeModelAllowed(model, route);
+      } catch (e) {
+        io.out(`refused: ${e instanceof Error ? e.message : String(e)}`);
+        return 1;
+      }
+    }
     io.out('dry run: no model call, no label read, nothing written');
     return c.enabled && (c.provider !== 'alien01' || Boolean(cmd)) ? 0 : 1;
   }
+  if (!has(a, 'public-set')) assertJudgeModelAllowed(model, route);
   let judgeFn = deps.judgeFn;
   let spent: (() => string) | null = null;
   const textsDir = flag(a, 'texts-dir');
@@ -582,6 +599,7 @@ async function judgeMain(argv: string[], io: Io, deps: EvalCommandDeps): Promise
     version: required(a, 'version', JUDGE_CALIBRATE_USAGE),
     model,
     publicSet: has(a, 'public-set'),
+    route,
     labelsDir: flag(a, 'labels-dir'),
     judgesDir: flag(a, 'judges-dir'),
     judgeFn,

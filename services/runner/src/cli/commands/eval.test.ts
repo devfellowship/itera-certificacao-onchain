@@ -247,7 +247,7 @@ describe('tma eval run', () => {
       runAgent: async (o) => (agentKeys.push(o.modelKey), { patch: `${PATCH}// ${o.modelKey}\n`, timedOut: false, costCapped: false, durationMs: 9000, actions: [{ tool: 'edit', input: { k: o.modelKey } }], agentErrors: [], usage: { steps: 2, inputTokens: 10, outputTokens: 5, costUsd: 0 } }) as unknown as AgentRunResult,
     });
     const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-5.5' }, change_kind: 'rules', is_baseline: false, prediction: 'Same pass rate.' });
-    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v, '--repeat', '2'], captureIo())).toBe(0);
+    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v, '--repeat', '2', '--public-set'], captureIo())).toBe(0);
     expect(agentKeys).toEqual([KEY, KEY]);
     expect(graded).toHaveLength(2);
     const files = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.json') || f.endsWith('.diff') || f.endsWith('.md'));
@@ -261,7 +261,7 @@ describe('tma eval run', () => {
     const { deps, graded } = fakes({ runAgent: async () => Promise.reject(new Error('docker died')) });
     const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-5.5' }, change_kind: 'rules', is_baseline: false, prediction: 'x' });
     const io = captureIo();
-    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v], io)).toBe(1);
+    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v, '--public-set'], io)).toBe(1);
     expect(graded).toEqual([]);
     expect(io.outText()).toMatch(/not measured/);
   });
@@ -302,16 +302,29 @@ describe('tma eval run: the A11 executor-model check on a private case', () => {
     expect(variantDirs(dir)).toEqual([]);
   });
 
-  it('the models of ADR-1 run: zai/glm-5.3, anthropic/claude-sonnet-5.5, a local ollama/ model, codex/gpt-5.6-sol, an opencode-go/ model', async () => {
+  it('an opencode-go/ model runs on a private case', async () => {
     const { dir, src } = await builtCase();
-    const { deps, agentKeys, graded } = counted({ env: { OPENROUTER_API_KEY: KEY, OPENCODE_GO_API_KEY: KEY } });
+    const { deps, agentKeys, graded } = counted({ env: { OPENCODE_GO_API_KEY: KEY } });
     const cmd = makeEvalCommand(deps);
-    for (const model of ['zai/glm-5.3', 'anthropic/claude-sonnet-5.5', 'ollama/qwen3-coder:30b', 'codex/gpt-5.6-sol', 'opencode-go/deepseek-v4.1-flash']) {
+    const io = captureIo();
+    expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, 'opencode-go/deepseek-v4.1-flash')], io), io.errText()).toBe(0);
+    expect(agentKeys).toHaveLength(1);
+    expect(graded).toHaveLength(1);
+  });
+
+  it('an Anthropic id is refused on a private case because the sandbox sends it through OpenRouter', async () => {
+    const { dir, src } = await builtCase();
+    const { deps, agentKeys, graded, calls } = counted({ env: {} });
+    const cmd = makeEvalCommand(deps);
+    for (const model of ['anthropic/claude-sonnet-5.5', 'zai/glm-5.3', 'ollama/qwen3-coder:30b', 'codex/gpt-5.6-sol']) {
       const io = captureIo();
-      expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, model)], io), `${model}: ${io.errText()}`).toBe(0);
+      expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, model)], io), model).toBe(1);
+      expect(io.errText(), model).toMatch(new RegExp(`executor_route_not_allowed_for_private_text: ${model.replace(/[/:]/g, '\\$&')}`));
+      expect(agentKeys, model).toEqual([]);
+      expect(graded, model).toEqual([]);
+      expect(calls.sandbox, model).toBe(0);
+      expect(variantDirs(dir), model).toEqual([]);
     }
-    expect(agentKeys).toHaveLength(5);
-    expect(graded).toHaveLength(5);
   });
 
   it('--public-set lifts the check for a public set', async () => {
@@ -324,7 +337,7 @@ describe('tma eval run: the A11 executor-model check on a private case', () => {
 
   it('a refused executor model charges nothing to a campaign: no ledger line, the run count is unchanged', async () => {
     const { dir, src } = await builtCase();
-    const { deps, agentKeys } = counted();
+    const { deps, agentKeys } = counted({ env: { OPENCODE_GO_API_KEY: KEY } });
     const cmd = makeEvalCommand(deps);
     const campaign = join(tmp('camp'), 'c.campaign.json');
     expect(await cmd.main(['campaign', 'init', '--file', campaign, '--name', 'a11check', '--max-runs', '5'], captureIo())).toBe(0);
@@ -336,7 +349,7 @@ describe('tma eval run: the A11 executor-model check on a private case', () => {
     expect(variantDirs(dir)).toEqual([]);
     // A listed model on the same campaign is charged and runs.
     const ok = captureIo();
-    expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, 'zai/glm-5.3'), '--repeat', '2', '--campaign', campaign], ok), ok.errText()).toBe(0);
+    expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, 'opencode-go/deepseek-v4.1-flash'), '--repeat', '2', '--campaign', campaign], ok), ok.errText()).toBe(0);
     expect(ok.errText()).toContain('2 of 5 runs used');
   });
 
