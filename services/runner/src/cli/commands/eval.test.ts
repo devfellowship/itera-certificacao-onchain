@@ -246,7 +246,7 @@ describe('tma eval run', () => {
     const { deps, graded } = fakes({
       runAgent: async (o) => (agentKeys.push(o.modelKey), { patch: `${PATCH}// ${o.modelKey}\n`, timedOut: false, costCapped: false, durationMs: 9000, actions: [{ tool: 'edit', input: { k: o.modelKey } }], agentErrors: [], usage: { steps: 2, inputTokens: 10, outputTokens: 5, costUsd: 0 } }) as unknown as AgentRunResult,
     });
-    const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-4.5' }, change_kind: 'rules', is_baseline: false, prediction: 'Same pass rate.' });
+    const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-5.5' }, change_kind: 'rules', is_baseline: false, prediction: 'Same pass rate.' });
     expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v, '--repeat', '2'], captureIo())).toBe(0);
     expect(agentKeys).toEqual([KEY, KEY]);
     expect(graded).toHaveLength(2);
@@ -259,11 +259,92 @@ describe('tma eval run', () => {
     mkdirSync(join(src, 'agent'));
     writeFileSync(join(src, 'agent', 'AGENTS.md'), '# agent\n');
     const { deps, graded } = fakes({ runAgent: async () => Promise.reject(new Error('docker died')) });
-    const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-4.5' }, change_kind: 'rules', is_baseline: false, prediction: 'x' });
+    const v = variant(src, 'agent', { kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-5.5' }, change_kind: 'rules', is_baseline: false, prediction: 'x' });
     const io = captureIo();
     expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', v], io)).toBe(1);
     expect(graded).toEqual([]);
     expect(io.outText()).toMatch(/not measured/);
+  });
+});
+
+// TMA-EXECUTOR-MODEL-A11 (plan 20261112-tma-c7-model-comparison-per-use-case, Verification row 9): the model that RUNS a
+// private case must be on the A11 reader list (ADR-1 of 20261112-dfl-os-eval-cases-from-real-tasks), as the judge model is.
+// Mutation proof: remove the assertExecutorModelAllowed call in runVariant (eval/runs.ts) -> the first two tests go red;
+// remove it in chargeCampaign (eval/campaign.ts) -> "a refused executor model charges nothing" goes red.
+describe('tma eval run: the A11 executor-model check on a private case', () => {
+  const agentVariant = (src: string, model: string): string => {
+    mkdirSync(join(src, 'agent'), { recursive: true });
+    writeFileSync(join(src, 'agent', 'AGENTS.md'), '# agent\n');
+    return variant(src, `agent-${model.replace(/[^a-z0-9]/g, '-')}`, { kind: 'agent', agent: { agent_dir: 'agent', model }, change_kind: 'rules', is_baseline: false, prediction: 'Same pass rate.' });
+  };
+  /** The fakes plus a count of every step that comes after the check: the sandbox, the agent, the grader. */
+  const counted = (over: Partial<EvalDeps> = {}) => {
+    const f = fakes(over);
+    const calls = { sandbox: 0 };
+    const sandbox = f.deps.sandbox!;
+    f.deps.sandbox = async (profile, log) => (calls.sandbox++, sandbox(profile, log));
+    return { ...f, calls };
+  };
+
+  it('an unlisted executor model (openai/gpt-4o) is refused before any model call, key read, sandbox or run folder', async () => {
+    const { dir, src } = await builtCase();
+    // No key in the env: the refusal must come before the key check ("a missing key is the first thing the user must fix").
+    const { deps, agentKeys, graded, calls } = counted({ env: {} });
+    const io = captureIo();
+    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', agentVariant(src, 'openai/gpt-4o')], io)).toBe(1);
+    expect(io.errText()).toMatch(/executor_model_not_allowed_for_private_text: openai\/gpt-4o is not on the A11 reader list/);
+    expect(io.errText()).toMatch(/Q 9d3a68ce/);
+    expect(io.errText()).toMatch(/Q 7c570836/);
+    expect(io.errText()).not.toMatch(/key/i);
+    expect(agentKeys).toEqual([]);
+    expect(graded).toEqual([]);
+    expect(calls.sandbox).toBe(0);
+    expect(variantDirs(dir)).toEqual([]);
+  });
+
+  it('the models of ADR-1 run: zai/glm-5.3, anthropic/claude-sonnet-5.5, a local ollama/ model, codex/gpt-5.6-sol, an opencode-go/ model', async () => {
+    const { dir, src } = await builtCase();
+    const { deps, agentKeys, graded } = counted({ env: { OPENROUTER_API_KEY: KEY, OPENCODE_GO_API_KEY: KEY } });
+    const cmd = makeEvalCommand(deps);
+    for (const model of ['zai/glm-5.3', 'anthropic/claude-sonnet-5.5', 'ollama/qwen3-coder:30b', 'codex/gpt-5.6-sol', 'opencode-go/deepseek-v4.1-flash']) {
+      const io = captureIo();
+      expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, model)], io), `${model}: ${io.errText()}`).toBe(0);
+    }
+    expect(agentKeys).toHaveLength(5);
+    expect(graded).toHaveLength(5);
+  });
+
+  it('--public-set lifts the check for a public set', async () => {
+    const { dir, src } = await builtCase();
+    const { deps, agentKeys } = counted();
+    const io = captureIo();
+    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', agentVariant(src, 'openai/gpt-4o'), '--public-set'], io), io.errText()).toBe(0);
+    expect(agentKeys).toEqual([KEY]);
+  });
+
+  it('a refused executor model charges nothing to a campaign: no ledger line, the run count is unchanged', async () => {
+    const { dir, src } = await builtCase();
+    const { deps, agentKeys } = counted();
+    const cmd = makeEvalCommand(deps);
+    const campaign = join(tmp('camp'), 'c.campaign.json');
+    expect(await cmd.main(['campaign', 'init', '--file', campaign, '--name', 'a11check', '--max-runs', '5'], captureIo())).toBe(0);
+    const io = captureIo();
+    expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, 'openai/gpt-4o'), '--repeat', '2', '--campaign', campaign], io)).toBe(1);
+    expect(io.errText()).toMatch(/executor_model_not_allowed_for_private_text/);
+    expect(existsSync(campaign.replace(/\.json$/, '') + '.ledger.jsonl')).toBe(false);
+    expect(agentKeys).toEqual([]);
+    expect(variantDirs(dir)).toEqual([]);
+    // A listed model on the same campaign is charged and runs.
+    const ok = captureIo();
+    expect(await cmd.main(['run', '--case', dir, '--variant', agentVariant(src, 'zai/glm-5.3'), '--repeat', '2', '--campaign', campaign], ok), ok.errText()).toBe(0);
+    expect(ok.errText()).toContain('2 of 5 runs used');
+  });
+
+  it('a patch variant calls no model: it is not checked', async () => {
+    const { dir, src } = await builtCase();
+    const { deps } = counted();
+    const io = captureIo();
+    expect(await makeEvalCommand(deps).main(['run', '--case', dir, '--variant', variant(src, 'patch', { kind: 'patch', patch: null })], io), io.errText()).toBe(0);
   });
 });
 

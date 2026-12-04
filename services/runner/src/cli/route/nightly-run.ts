@@ -9,6 +9,7 @@ import type { Fetch } from '../api.js';
 import type { Io } from '../command.js';
 import { postResult } from '../commands/upload.js';
 import { buildCaseFolder, loadCaseFolder } from '../eval/case.js';
+import { assertExecutorModelAllowed } from '../eval/executor-model.js';
 import { runVariant } from '../eval/runs.js';
 import { buildEvalUpload } from '../eval/upload.js';
 import { readVariant } from '../eval/variant.js';
@@ -47,6 +48,15 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('
 
 export const defaultRunGolden: RunGolden = async (input) => {
   const out: RunGoldenResult = { runs: [], unuploadedRuns: 0, uploadFailed: false, errors: [] };
+  // A11 ADR-1 (TMA-EXECUTOR-MODEL-A11): the golden cases are private. A route whose model is not on the reader list
+  // runs nothing: no model call, no folder. Nothing ran, so no run counts as "not uploaded" (that count feeds the
+  // paid-run budget); runVariant would refuse each case too, but its refusal lands in the fail-closed count below.
+  try {
+    assertExecutorModelAllowed(input.route.model_id);
+  } catch (e) {
+    out.errors.push(msg(e));
+    return out;
+  }
   await mkdir(input.routeDir, { recursive: true });
   const variantFile = join(input.routeDir, 'variant.json');
   await writeFile(

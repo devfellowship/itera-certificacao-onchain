@@ -7,7 +7,8 @@
 //   <name>.campaign.ledger.jsonl  one line per run that the kit charged (tma-campaign-run/1)
 //
 // `charge` writes the lines for k runs, or refuses and writes nothing when used + k would pass max_runs. The
-// refusal comes BEFORE the run starts. The same ledger is the one source for the paid-run budget of A11 Q2:
+// refusal comes BEFORE the run starts. It also refuses a model that is not on the A11 private-text reader list
+// (executor-model.ts) unless the case set is public (--public-set), before it reads or writes the ledger. The same ledger is the one source for the paid-run budget of A11 Q2:
 // a paid run is a run whose model is not local and not a fleet Claude model (route/budget.ts isPaidModel, Q 0515c7ed = A),
 // and the total (paid_runs_before + the paid lines) may not pass PAID_RUN_CAP (200).
 //
@@ -22,6 +23,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unl
 import { dirname, resolve } from 'node:path';
 import { CliError } from '../env.js';
 import { isPaidModel, PAID_RUN_CAP, type Tiers } from '../route/budget.js';
+import { assertExecutorModelAllowed } from './executor-model.js';
 
 export const CAMPAIGN_FORMAT = 'tma-campaign/1';
 export const CAMPAIGN_RUN_FORMAT = 'tma-campaign-run/1';
@@ -246,10 +248,13 @@ function withLock<T>(file: string, fn: () => T): T {
 /**
  * Charges `runs` runs of `model` to the campaign, or refuses and writes nothing. `model` null = no model call.
  * Exactly at the cap is allowed; one over is refused (campaign_cap). A paid total over 200 is refused (paid_cap).
+ * The case set is private by default: a model that is not on the A11 reader list (executor-model.ts) is refused
+ * before the ledger is read or written, so the driver makes no model call. `publicSet` lifts that for a public set.
  */
-export function chargeCampaign(file: string, input: { runs: number; model: string | null; provider?: string; now?: Date; tiers?: Tiers }): CampaignState {
+export function chargeCampaign(file: string, input: { runs: number; model: string | null; provider?: string; now?: Date; tiers?: Tiers; publicSet?: boolean }): CampaignState {
   if (!Number.isInteger(input.runs) || input.runs < 1 || input.runs > MAX_CAMPAIGN_RUNS) throw new CliError('runs must be an integer from 1 to 10000');
   if (input.provider !== undefined && !PROVIDER.test(input.provider)) throw new CliError(`provider must match ${PROVIDER.source}`);
+  if (input.model !== null) assertExecutorModelAllowed(input.model, { publicSet: input.publicSet });
   return withLock(file, () => {
     const before = campaignState(file);
     const caps = before.campaign.token_caps;
