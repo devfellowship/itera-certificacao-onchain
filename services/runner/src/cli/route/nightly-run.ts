@@ -48,9 +48,10 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).split('
 
 export const defaultRunGolden: RunGolden = async (input) => {
   const out: RunGoldenResult = { runs: [], unuploadedRuns: 0, uploadFailed: false, errors: [] };
-  // A11 ADR-1 (TMA-EXECUTOR-MODEL-A11): the golden cases are private. A route whose model is not on the reader list
-  // runs nothing: no model call, no folder. Nothing ran, so no run counts as "not uploaded" (that count feeds the
-  // paid-run budget); runVariant would refuse each case too, but its refusal lands in the fail-closed count below.
+  // A11 ADR-1 (TMA-EXECUTOR-MODEL-A11): the golden cases are private. The check also decides on the sandbox route,
+  // so only an opencode-go/ model passes here. A route that fails runs nothing: no model call, no folder. Nothing
+  // ran, so no run counts as "not uploaded" (that count feeds the paid-run budget); runVariant would refuse each
+  // case too, but its refusal lands in the fail-closed count below.
   try {
     assertExecutorModelAllowed(input.route.model_id);
   } catch (e) {

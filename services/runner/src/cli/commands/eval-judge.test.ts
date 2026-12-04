@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { caseErrors } from '../eval/case.js';
 import { caseVerdict, NO_FACTS, runGraders, type GraderInput, type GraderResult } from '../eval/graders.js';
-import { calibrationGate, makeJudgeGrader, privateTextModelAllowed, PRIVATE_TEXT_JUDGE_MODELS, type JudgeFn } from '../eval/judge.js';
+import { calibrationGate, judgeRouteRefusal, makeJudgeGrader, privateTextJudgeModelAllowed, privateTextModelAllowed, PRIVATE_TEXT_JUDGE_MODELS, type JudgeFn } from '../eval/judge.js';
+import { PRIVATE_TEXT_ROUTES } from '../eval/private-route.js';
 
 const made: string[] = [];
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -90,9 +91,9 @@ describe('judge grader kind (C3 T5)', () => {
     expect(r.reason).toContain('judge_model_not_allowed_for_private_text');
     expect((await run(dir, true, { model: 'openai/gpt-9', readsPrivateText: false })).decisive).toBe(true);
     expect((await run(dir, true, { model: 'ollama/qwen3:14b' })).decisive).toBe(true);
-    expect(privateTextModelAllowed('local/whisper-x')).toBe(true);
-    expect(privateTextModelAllowed('claude-haiku-5-5')).toBe(true);
-    expect(privateTextModelAllowed('ollama/')).toBe(false);
+    expect(privateTextJudgeModelAllowed('local/whisper-x')).toBe(true);
+    expect(privateTextJudgeModelAllowed('claude-haiku-5-5')).toBe(true);
+    expect(privateTextJudgeModelAllowed('ollama/')).toBe(false);
     expect(PRIVATE_TEXT_JUDGE_MODELS).toHaveLength(4);
   });
 
@@ -110,5 +111,80 @@ describe('judge grader kind (C3 T5)', () => {
     const m = { schema: 'tma-case/1', case_key: 'c1', use_case: 'u', mode: 'patch', answer_shape: 'patch', pin: null, task_ref: { kind: 'tma-task', id: 'tsk_a@1.0.0' }, expected: { text: 'x', written_by: 'a', written_at: '2026-11-12T00:00:00Z' }, graders: [{ ...entry(true) }], split: 'none', source: 'synthetic' };
     expect(caseErrors(m).filter((e) => e.includes('decisive'))).toEqual([]);
     expect(caseErrors({ ...m, graders: [{ ...entry(), decisive: 'yes' }] }).join('\n')).toContain('/graders/0/decisive');
+  });
+});
+
+describe('the route of the judge call', () => {
+  it('a private-text judge model needs a route on the A11 list', () => {
+    expect(privateTextModelAllowed('anthropic/claude-sonnet-5.5', 'openrouter')).toBe(false);
+    for (const route of ['local', 'anthropic', 'claude-code']) expect(privateTextModelAllowed('anthropic/claude-sonnet-5.5', route), route).toBe(true);
+    expect(privateTextModelAllowed('ollama/gemma4:12b', 'local')).toBe(true);
+    expect(privateTextModelAllowed('ollama/gemma4:12b', 'openrouter')).toBe(false);
+    for (const route of ['', 'unresolved']) expect(privateTextModelAllowed('anthropic/claude-sonnet-5.5', route), route).toBe(false);
+    expect(privateTextModelAllowed('openai/gpt-9', 'local')).toBe(false);
+  });
+
+  it('refuses a fleet Claude judge through OpenRouter on private text, before the JudgeFn', async () => {
+    let calls = 0;
+    const judgeFn: JudgeFn = async () => {
+      calls += 1;
+      return { infra_ok: true, pass: true, reason: null };
+    };
+    const r = await run(judgesDir(cal(95, 5, 95, 5)), true, { route: 'openrouter', judgeFn });
+    expect(r.infra_ok).toBe(false);
+    expect(r.reason).toMatch(/^judge_route_not_allowed_for_private_text/);
+    expect(calls).toBe(0);
+  });
+
+  it('the same grader through an A11 route calls the JudgeFn once and measures', async () => {
+    let calls = 0;
+    const judgeFn: JudgeFn = async () => {
+      calls += 1;
+      return { infra_ok: true, pass: true, reason: null };
+    };
+    const r = await run(judgesDir(cal(95, 5, 95, 5)), true, { route: 'anthropic', judgeFn });
+    expect(r.infra_ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('a grader with no route uses the default route and measures', async () => {
+    let calls = 0;
+    const judgeFn: JudgeFn = async () => {
+      calls += 1;
+      return { infra_ok: true, pass: true, reason: null };
+    };
+    const r = await run(judgesDir(cal(95, 5, 95, 5)), true, { judgeFn });
+    expect(r.infra_ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('readsPrivateText: false lifts the route check', async () => {
+    let calls = 0;
+    const judgeFn: JudgeFn = async () => {
+      calls += 1;
+      return { infra_ok: true, pass: true, reason: null };
+    };
+    const r = await run(judgesDir(cal(95, 5, 95, 5)), true, { route: 'openrouter', readsPrivateText: false, judgeFn });
+    expect(r.infra_ok).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it('a model off the list is refused with the model text first, even on an A11 route', async () => {
+    let calls = 0;
+    const judgeFn: JudgeFn = async () => {
+      calls += 1;
+      return { infra_ok: true, pass: true, reason: null };
+    };
+    const r = await run(judgesDir(cal(95, 5, 95, 5)), true, { model: 'openai/gpt-9', route: 'anthropic', judgeFn });
+    expect(r.infra_ok).toBe(false);
+    expect(r.reason).toMatch(/^judge_model_not_allowed_for_private_text: openai\/gpt-9 /);
+    expect(calls).toBe(0);
+  });
+
+  it('judgeRouteRefusal names the model and lists the allowed routes', () => {
+    const why = judgeRouteRefusal('anthropic/claude-sonnet-5.5', 'openrouter');
+    expect(why).toContain('anthropic/claude-sonnet-5.5');
+    expect(why).toContain('"openrouter"');
+    for (const route of PRIVATE_TEXT_ROUTES) expect(why).toContain(route);
   });
 });

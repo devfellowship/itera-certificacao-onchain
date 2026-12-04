@@ -12,7 +12,8 @@
 // `openrouterComplete` posts to the OpenRouter chat API (the route of the user's own OPENROUTER_API_KEY, the
 // key the CLI already reads) with temperature 0. The key comes from the caller; a thrown error never carries
 // the key or the response. This file reads no environment variable.
-// The judge model must pass privateTextModelAllowed (A11 Q1 = B) unless the caller says the text is public.
+// The judge model must pass the model list and its provider route must be an A11 route (judge.ts A11 Q1 = B) unless the
+// caller says the text is public.
 //
 // PROVIDERS (Tainan, Q 20f73d28, 2026-11-17: "Alien!! não vamos usar openrouter aqui por hora. até azeitar."):
 //   - `alien01` is the DEFAULT. One call = one `alien01-node infer <prompt> <schema> <model>` of the owner's own node
@@ -32,7 +33,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { catalogModelId } from './upload.js';
-import { privateTextModelAllowed, type JudgeAnswer, type JudgeFn, type JudgeInput } from './judge.js';
+import { UNRESOLVED_ROUTE, privateTextRouteAllowed } from './private-route.js';
+import { judgeRouteRefusal, privateTextJudgeModelAllowed, type JudgeAnswer, type JudgeFn, type JudgeInput } from './judge.js';
 
 export const DEFAULT_JUDGE_MAX_CALLS = 50;
 export const HARD_JUDGE_MAX_CALLS = 1000;
@@ -44,6 +46,20 @@ const REASON_CHARSET = /[^A-Za-z0-9 .,:;/()+\-_%=']/g;
 
 export type JudgeProvider = 'alien01' | 'openrouter' | 'local';
 export const DEFAULT_JUDGE_PROVIDER: JudgeProvider = 'alien01';
+
+/** The route that carries a judge call: alien01 and local run on this host; OpenRouter is its own route. */
+export function judgeProviderRoute(provider: JudgeProvider | undefined): string {
+  switch (provider) {
+    case 'alien01':
+    case 'local':
+      return 'local';
+    case 'openrouter':
+      return 'openrouter';
+    default:
+      return UNRESOLVED_ROUTE;
+  }
+}
+
 /** The local models that the alien01-node `infer` path serves (relay.conf.json `models` of the VPS llm relay). */
 export const ALIEN01_MODELS: readonly string[] = ['gemma4:12b', 'gemma4:26b'];
 /** The alien01-node `infer` profile (the VPS llm relay profile): context 4096 tokens is the node maximum. */
@@ -67,7 +83,10 @@ export interface JudgeRunnerConfig {
   maxCalls: number;
   /** Why the runner is off or the cap is bad, or null. */
   note: string | null;
-  /** The route of the model call. Default alien01. */
+  /**
+   * The route of the model call. Default alien01. A private-text judge call needs the provider, because the provider
+   * decides the route; no provider means no route and the call is refused.
+   */
   provider?: JudgeProvider;
 }
 
@@ -226,9 +245,11 @@ export function makeModelJudgeFn(o: ModelJudgeOptions): ModelJudge {
   let halted = false;
   const judgeFn: JudgeFn = async (input: JudgeInput) => {
     if (!o.config.enabled) return notMeasured(`judge_runner_off: ${o.config.note ?? 'the runner is off'}`);
-    if (!o.publicText && !privateTextModelAllowed(input.model)) {
+    if (!o.publicText && !privateTextJudgeModelAllowed(input.model)) {
       return notMeasured(`judge_model_not_allowed_for_private_text: ${catalogModelId(input.model)} (A11 Q1 = B)`);
     }
+    const route = judgeProviderRoute(o.config.provider);
+    if (!o.publicText && !privateTextRouteAllowed(route)) return notMeasured(judgeRouteRefusal(input.model, route));
     let text: string;
     try {
       text = await o.loadText(input.outputHandle);

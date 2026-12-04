@@ -1,7 +1,8 @@
 // Tests of the default run path of `tma route nightly` (plan 20261112-tma-c8-routing-from-evals, T6) for the A11
 // executor-model check (plan 20261112-tma-c7-model-comparison-per-use-case, TMA-EXECUTOR-MODEL-A11): the golden
 // cases are private, so a route whose model is off the reader list runs nothing and counts no run as not uploaded.
-// Mutation proof: remove the assertExecutorModelAllowed call in defaultRunGolden -> the first test goes red.
+// Mutation proof: remove the assertExecutorModelAllowed call in defaultRunGolden -> the first tests go red; drop the
+// route check in executor-model.ts -> the route test goes red.
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,8 +46,19 @@ describe('defaultRunGolden: the A11 executor-model check', () => {
     expect(existsSync(i.routeDir)).toBe(false);
   });
 
+  it('a listed model whose sandbox route is OpenRouter is refused by route: one error, no folder, no run counted as not uploaded', async () => {
+    const i = input('anthropic/claude-sonnet-5.5');
+    const r = await defaultRunGolden(i);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/^executor_route_not_allowed_for_private_text: anthropic\/claude-sonnet-5.5/);
+    expect(r.runs).toEqual([]);
+    expect(r.unuploadedRuns).toBe(0);
+    expect(r.uploadFailed).toBe(false);
+    expect(existsSync(i.routeDir)).toBe(false);
+  });
+
   it('a route whose model is listed goes on to the cases (here the case file is missing, so the case is an error that ran nothing)', async () => {
-    for (const model of ['z-ai/glm-5.3', 'anthropic/claude-sonnet-5.5', 'opencode-go/deepseek-v4.1-flash']) {
+    for (const model of ['opencode-go/deepseek-v4.1-flash']) {
       const i = input(model);
       const r = await defaultRunGolden(i);
       expect(r.errors, model).toHaveLength(1);

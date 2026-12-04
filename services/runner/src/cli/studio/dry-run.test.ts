@@ -199,6 +199,24 @@ describe('POST /grade/dry-run', () => {
     tmpEmpty();
   });
 
+  it('refuses a judge route outside A11 with 422 before any judge call; the default route is accepted', async () => {
+    const calls = judgeCalls.length;
+    const ok = await runDryRun(
+      { graderId: 'judge-ok', semver: '1.0.0', output: 'the answer is 42', expected: '42' },
+      { graderRoot, tmpRoot, judgeFn },
+    );
+    expect(ok.details.infra_ok).toBe(true);
+    const err = await runDryRun(
+      { graderId: 'judge-ok', semver: '1.0.0', output: 'x', expected: 'x' },
+      { graderRoot, tmpRoot, judgeFn, judgeRoute: 'openrouter' },
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DryRunRefused);
+    expect(err).toMatchObject({ status: 422, code: 'judge_route_not_allowed' });
+    expect((err as Error).message).toContain('judge_route_not_allowed_for_private_text');
+    expect(judgeCalls.length).toBe(calls + 1);
+    tmpEmpty();
+  });
+
   it('runs an allowed judge through the kit judge path (fleet Claude; local ollama/)', async () => {
     const ok = (await (await post({ grader: 'judge-ok@1.0.0', output: 'the answer is 42', expected: '42' })).json()) as Record<string, any>;
     expect(ok).toMatchObject({ pass: true, score: 100, stored: false, details: { infra_ok: true, grader: { kind: 'judge' } } });

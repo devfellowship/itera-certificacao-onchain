@@ -239,7 +239,8 @@ async function caseWithRuns(over: Record<string, unknown> = {}, variantOver: Rec
   const io = captureIo();
   expect(await cmd.main(['case', '--case', caseFile, '--dest', dir, '--task-dir', FIXTURE], io), io.errText()).toBe(0);
   const io2 = captureIo();
-  expect(await cmd.main(['run', '--case', dir, '--variant', join(src, 'v.json'), '--repeat', '2'], io2), io2.errText()).toBe(0);
+  // The upload tests need run folders, not the private-text guard (executor-model.ts, private-route.ts): the set is public here.
+  expect(await cmd.main(['run', '--case', dir, '--variant', join(src, 'v.json'), '--repeat', '2', '--public-set'], io2), io2.errText()).toBe(0);
   const vdir = join(dir, 'runs', readdirSync(join(dir, 'runs'))[0]!);
   return { dir, vdir, src, cmd };
 }
