@@ -78,6 +78,29 @@ describe('campaign run cap', () => {
   });
 });
 
+describe('campaign charge: the A11 executor-model check (TMA-EXECUTOR-MODEL-A11)', () => {
+  // Mutation proof: remove the assertExecutorModelAllowed line in chargeCampaign -> the first test goes red.
+  it('a refused executor model charges nothing: no ledger file, no lock, the count is unchanged', () => {
+    const f = file();
+    initCampaign(f, { name: 'a11', maxRuns: 5 });
+    chargeCampaign(f, { runs: 1, model: GLM });
+    const before = readFileSync(ledgerPath(f), 'utf-8');
+    expect(() => chargeCampaign(f, { runs: 1, model: 'openai/gpt-4o' })).toThrow(/executor_model_not_allowed_for_private_text: openai\/gpt-4o is not on the A11 reader list/);
+    expect(() => chargeCampaign(f, { runs: 2, model: 'openrouter/anthropic/claude-sonnet-5.5', provider: 'claude-code' })).toThrow(/executor_model_not_allowed_for_private_text/);
+    expect(readFileSync(ledgerPath(f), 'utf-8')).toBe(before);
+    expect(existsSync(`${ledgerPath(f)}.lock`)).toBe(false);
+    expect(campaignState(f).used).toBe(1);
+  });
+
+  it('a listed model and a run with no model call are charged; publicSet lifts the check', () => {
+    const f = file();
+    initCampaign(f, { name: 'a11', maxRuns: 9 });
+    for (const model of [GLM, 'anthropic/claude-sonnet-5.5', 'claude-opus-5-5', 'local/qwen3-coder:30b', 'codex/gpt-5.6-sol', 'opencode-go/deepseek-v4.1-flash', null]) chargeCampaign(f, { runs: 1, model });
+    expect(campaignState(f).used).toBe(7);
+    expect(chargeCampaign(f, { runs: 1, model: 'openai/gpt-4o', publicSet: true }).used).toBe(8);
+  });
+});
+
 describe('campaign token cap per provider (C7-T5)', () => {
   const SONNET = 'anthropic/claude-sonnet-5.5';
   const capped = (cap = 2_000_000) => {
@@ -108,14 +131,14 @@ describe('campaign token cap per provider (C7-T5)', () => {
     expect(() => chargeCampaign(f, { runs: 1, model: SONNET, provider: 'claude-code' })).toThrow(/token_cap: claude-code used 930000 of 1000000 tokens/);
     expect(readFileSync(ledgerPath(f), 'utf-8')).toBe(before);
     // Another provider has its own cap.
-    expect(chargeCampaign(f, { runs: 1, model: 'openai/gpt-5.6', provider: 'codex' }).used).toBe(4);
+    expect(chargeCampaign(f, { runs: 1, model: 'codex/gpt-5.6-sol', provider: 'codex' }).used).toBe(4);
   });
 
   it('a charge waits for the token record of the last run; a record needs a charge; a capped campaign needs a provider', () => {
     const f = capped();
     expect(() => recordTokens(f, { provider: 'codex', model: null, tokensIn: 1, tokensOut: 1 })).toThrow(/no charged run of codex/);
-    chargeCampaign(f, { runs: 1, model: 'openai/gpt-5.6', provider: 'codex' });
-    expect(() => chargeCampaign(f, { runs: 1, model: 'openai/gpt-5.6', provider: 'codex' })).toThrow(/token_cap: codex has 1 charged run\(s\) with no token record/);
+    chargeCampaign(f, { runs: 1, model: 'codex/gpt-5.6-sol', provider: 'codex' });
+    expect(() => chargeCampaign(f, { runs: 1, model: 'codex/gpt-5.6-sol', provider: 'codex' })).toThrow(/token_cap: codex has 1 charged run\(s\) with no token record/);
     expect(() => chargeCampaign(f, { runs: 1, model: SONNET })).toThrow(/must name its --provider/);
     // A patch variant calls no model: no provider needed. An uncapped provider (z.ai) is counted, not capped.
     expect(chargeCampaign(f, { runs: 1, model: null }).used).toBe(2);
@@ -162,6 +185,18 @@ describe('tma eval campaign', () => {
     expect(over.err).toMatch(/campaign_cap/);
     const status = await run('campaign', 'status', '--file', f);
     expect(status.out).toContain('2 of 2 runs used; paid runs 11 of 200');
+  });
+
+  it('a charge for an executor model off the A11 reader list exits 1 and writes nothing; --public-set lifts it', async () => {
+    const f = file();
+    expect((await run('campaign', 'init', '--file', f, '--name', 'a11', '--max-runs', '5')).code).toBe(0);
+    const refused = await run('campaign', 'charge', '--file', f, '--runs', '1', '--model', 'openai/gpt-4o');
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/executor_model_not_allowed_for_private_text: openai\/gpt-4o/);
+    expect(existsSync(ledgerPath(f))).toBe(false);
+    const lifted = await run('campaign', 'charge', '--file', f, '--runs', '1', '--model', 'openai/gpt-4o', '--public-set');
+    expect(lifted.code, lifted.err).toBe(0);
+    expect(campaignState(f).used).toBe(1);
   });
 
   it('init with token caps, charge with a provider, record, status', async () => {

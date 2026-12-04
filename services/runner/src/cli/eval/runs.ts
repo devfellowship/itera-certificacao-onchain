@@ -25,6 +25,7 @@ import { REPO_ROOT } from '../tasks.js';
 import { CLI_VERSION } from '../version.js';
 import { builtinProfiles, checkModelId } from '../commands/run.js';
 import { CASE_RECORDED_FILE, CASE_RUNS_DIR, sha256, type LoadedCase } from './case.js';
+import { assertExecutorModelAllowed } from './executor-model.js';
 import { BUILTIN_GRADERS, caseVerdict, needsSandbox, NO_FACTS, runGraders, type CaseVerdict, type Grader, type GraderResult, type RunFacts } from './graders.js';
 import type { ResolvedVariant } from './variant.js';
 import type { RunAction } from '../../types.js';
@@ -223,8 +224,12 @@ async function writeRun(dir: string, record: RunRecord, patch: string, secret?: 
   await writeFile(join(dir, 'run.json'), redact(json(record), secret), 'utf-8');
 }
 
-/** Run one variant `repeat` times on a replay case, grade each run. */
-export async function runVariant(input: { c: LoadedCase; v: ResolvedVariant; repeat: number; deps: EvalDeps; log: (line: string) => void }): Promise<{ variantDir: string; summary: VariantSummary }> {
+/**
+ * Run one variant `repeat` times on a replay case, grade each run. The case set is private by default: an agent
+ * variant whose model is not on the A11 reader list is refused before any key read, file or model call
+ * (executor-model.ts). `publicSet` (--public-set) lifts that for a public set.
+ */
+export async function runVariant(input: { c: LoadedCase; v: ResolvedVariant; repeat: number; deps: EvalDeps; log: (line: string) => void; publicSet?: boolean }): Promise<{ variantDir: string; summary: VariantSummary }> {
   const { c, v, deps } = input;
   if (c.manifest.mode !== 'replay') throw new CliError(`case ${c.manifest.case_key} is a trace_review case: it runs nothing. Grade its recorded output: tma eval grade --case ${c.dir}`);
   if (!c.task) throw new CliError(`case ${c.manifest.case_key} has no task bundle on this host: the kit cannot run it (build the case with --task-dir)`);
@@ -235,6 +240,8 @@ export async function runVariant(input: { c: LoadedCase; v: ResolvedVariant; rep
   const profile = v.file.agent?.profile ?? 'opencode';
   if (v.file.kind === 'agent') {
     checkModelId(v.file.agent!.model);
+    // A11 ADR-1: only a listed model reads a private case. Before the key, the sandbox and the run folder.
+    assertExecutorModelAllowed(v.file.agent!.model, { publicSet: input.publicSet });
     if (!builtinProfiles().includes(profile)) throw new CliError(`unknown profile "${profile.slice(0, 40)}": the built-in profiles are ${builtinProfiles().join(', ')}`);
     // The key comes before Docker: a missing key is the first thing the user must fix.
     const route = routeOfModel(v.file.agent!.model, { openrouterUpstream: '', opencodeGoUpstream: '' }).route;

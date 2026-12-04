@@ -190,7 +190,7 @@ const pin = sealPin({
   harness_repo_sha: 'b'.repeat(40),
   rules_sha256: H('c'),
   skills_sha256: [H('1'), H('2')],
-  model_id: 'anthropic/claude-sonnet-4.5',
+  model_id: 'anthropic/claude-sonnet-5.5',
   mcp_manifest_sha256: H('d'),
   input_sha256: H('f'),
   completeness: { repo: 'exact', base_sha: 'exact', harness: 'exact', harness_version: 'exact', harness_repo_sha: 'derived', rules_sha256: 'derived', skills_sha256: 'derived', model_id: 'exact', mcp_manifest_sha256: 'exact', input_sha256: 'exact' },
@@ -233,7 +233,7 @@ async function caseWithRuns(over: Record<string, unknown> = {}, variantOver: Rec
   mkdirSync(join(src, 'agent'));
   writeFileSync(join(src, 'agent', 'AGENTS.md'), '# rules\n');
   writeFileSync(join(src, 'p.patch'), PATCH);
-  writeFileSync(join(src, 'v.json'), JSON.stringify({ schema: 'tma-variant/1', label: 'stricter rules', kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-4.5' }, change_kind: 'rules', is_baseline: false, prediction: PROMPT, ...variantOver }));
+  writeFileSync(join(src, 'v.json'), JSON.stringify({ schema: 'tma-variant/1', label: 'stricter rules', kind: 'agent', agent: { agent_dir: 'agent', model: 'anthropic/claude-sonnet-5.5' }, change_kind: 'rules', is_baseline: false, prediction: PROMPT, ...variantOver }));
   const dir = join(tmp('case'), 'c');
   const cmd = makeEvalCommand(d);
   const io = captureIo();
@@ -283,7 +283,7 @@ describe('tma eval upload', () => {
     expect(body.format).toBe('tma-local-result/2');
     expect(body.case).toMatchObject({ case_key: 'tiny-add', use_case_key: 'fix/red-ci', mode: 'replay', origin_pin_sha256: pin.pin_sha256 });
     expect(body.variant).toMatchObject({ label: 'stricter rules', change_kind: 'rules' });
-    expect(body.variant.agent).toMatchObject({ harness: 'claude-code', model_id: 'anthropic/claude-sonnet-4.5', rules_sha256: H('c'), tools_sha256: null });
+    expect(body.variant.agent).toMatchObject({ harness: 'claude-code', model_id: 'anthropic/claude-sonnet-5.5', rules_sha256: H('c'), tools_sha256: null });
     expect(body.comparison.prediction_sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(body.runs).toHaveLength(2);
     expect(body.runs[0]).toMatchObject({ status: 'pass', score: 100, infra_ok: true });

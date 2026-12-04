@@ -52,9 +52,12 @@ const CASE_USAGE = `usage: tma eval case --case <case.json> --dest <dir> [--task
   --recorded  trace_review: the recorded output (a patch file); linked, not copied
   --clone     replay from the pin: clone pin.repo at pin.base_sha into input/ with your own git`;
 
-const RUN_USAGE = `usage: tma eval run --case <case dir> --variant <variant.json> [--repeat 1-10] [--campaign <campaign.json>]
+const RUN_USAGE = `usage: tma eval run --case <case dir> --variant <variant.json> [--repeat 1-10] [--campaign <campaign.json>] [--public-set]
   Runs the variant N times in the TMA sandbox and grades each run with the case graders.
   --campaign  charge the N runs to a campaign (tma eval campaign) BEFORE the first run: at the run cap, nothing starts.
+  --public-set  the case set is public. The set is private by default: an agent variant whose model is not on the A11
+              private-text reader list (a fleet Claude model, a local ollama/ or local/ model, a z.ai GLM model,
+              codex/gpt-5.6-sol, an opencode-go/ model) is refused before any model call, and nothing is charged or written.
   Output: <case dir>/${CASE_RUNS_DIR}/<variant sha256[:12]>/ (prediction.md, summary.json, one folder per run).
   A variant file (tma-variant/1):
     {"schema":"tma-variant/1","label":"...","kind":"patch","patch":"solution.patch","change_kind":"none","is_baseline":true,"prediction":null}
@@ -64,7 +67,7 @@ const RUN_USAGE = `usage: tma eval run --case <case dir> --variant <variant.json
 
 const CAMPAIGN_USAGE = `usage: tma eval campaign init --file <campaign.json> --name <name> --max-runs <n> [--paid-before <n>] [--token-cap <provider>=<tokens>]...
        tma eval campaign status --file <campaign.json>
-       tma eval campaign charge --file <campaign.json> --runs <n> [--model <model id>] [--provider <label>]
+       tma eval campaign charge --file <campaign.json> --runs <n> [--model <model id>] [--provider <label>] [--public-set]
        tma eval campaign record --file <campaign.json> --provider <label> --tokens-in <n> --tokens-out <n> [--cache-read <n>] [--cache-write <n>] [--model <model id>]
   A run-count cap for a campaign. A subscription plan bills 0 dollars per run, so a money cap cannot stop it.
   init    writes the config (tma-campaign/1): max_runs is the hard cap; --paid-before is the count of paid runs
@@ -74,6 +77,9 @@ const CAMPAIGN_USAGE = `usage: tma eval campaign init --file <campaign.json> --n
           would pass max_runs. A driver that runs a model outside the kit calls this before each run. With token
           caps, --provider is required for a model run; for a capped provider the charge is refused while a charged
           run has no token record, or when the recorded tokens plus n times the largest recorded run pass the cap.
+          The case set is private by default: a --model that is not on the A11 private-text reader list is refused
+          before the ledger is read or written (executor_model_not_allowed_for_private_text). --public-set lifts
+          that when the set is public.
   record  writes the tokens of the last charged run of a provider, after the model call (tma-campaign-tokens/1).
   status  prints the runs against the cap, the paid runs against the 200 of the A11 budget and the tokens per
           provider. A paid run is a run of a model that is not local and not a fleet Claude model. The ledger is
@@ -218,17 +224,19 @@ async function caseMain(argv: string[], io: Io): Promise<number> {
 }
 
 async function runMain(argv: string[], io: Io, deps: EvalDeps): Promise<number> {
-  const a = parseArgs(argv, { case: {}, variant: {}, repeat: {}, campaign: {} });
+  const a = parseArgs(argv, { case: {}, variant: {}, repeat: {}, campaign: {}, 'public-set': { boolean: true } });
   const c = await loadCaseFolder(required(a, 'case', RUN_USAGE));
   const v = await readVariant(required(a, 'variant', RUN_USAGE));
   const repeat = numberFlag(a, 'repeat', { min: 1, max: 10, integer: true }) ?? 1;
   const campaign = flag(a, 'campaign');
+  const publicSet = has(a, 'public-set');
   if (campaign) {
     // The cap comes before the sandbox, the key check and the first model call: at the cap nothing starts.
-    const state = chargeCampaign(campaign, { runs: repeat, model: v.file.kind === 'agent' ? v.file.agent!.model : null, now: (deps.now ?? (() => new Date()))() });
+    // The A11 reader-list check of the model is inside the charge, before the ledger is touched.
+    const state = chargeCampaign(campaign, { runs: repeat, model: v.file.kind === 'agent' ? v.file.agent!.model : null, now: (deps.now ?? (() => new Date()))(), publicSet });
     io.err(`[tma eval] ${statusLine(state)}`);
   }
-  const { variantDir, summary } = await runVariant({ c, v, repeat, deps, log: (l) => io.err(l) });
+  const { variantDir, summary } = await runVariant({ c, v, repeat, deps, log: (l) => io.err(l), publicSet });
   io.out(summaryTable(summary));
   io.out(`runs: ${variantDir} (outputs and evidence stay on this host)`);
   return summary.runs.slice(-repeat).every((r) => r.infra_ok) ? 0 : 1;
@@ -258,13 +266,13 @@ async function campaignMain(argv: string[], io: Io, deps: EvalDeps): Promise<num
     return 0;
   }
   if (sub === 'charge') {
-    const a = parseArgs(rest, { file: {}, runs: {}, model: {}, provider: {} });
+    const a = parseArgs(rest, { file: {}, runs: {}, model: {}, provider: {}, 'public-set': { boolean: true } });
     const runs = numberFlag(a, 'runs', { min: 1, max: MAX_CAMPAIGN_RUNS, integer: true });
     if (runs === undefined) throw new CliError(`--runs is required\n${CAMPAIGN_USAGE}`);
     const model = flag(a, 'model');
     if (model !== undefined) checkModelId(model);
     const provider = flag(a, 'provider');
-    const state = chargeCampaign(required(a, 'file', CAMPAIGN_USAGE), { runs, model: model ?? null, provider, now: (deps.now ?? (() => new Date()))() });
+    const state = chargeCampaign(required(a, 'file', CAMPAIGN_USAGE), { runs, model: model ?? null, provider, now: (deps.now ?? (() => new Date()))(), publicSet: has(a, 'public-set') });
     io.out(`charged ${runs} run(s)${model ? ` of ${model}` : ''}${provider ? ` to ${provider}` : ''}`);
     io.out(statusLine(state));
     return 0;

@@ -216,6 +216,28 @@ tma eval run --case "$CASE" --variant ./my.variant.json --repeat 3
 The format of the variant file is in [`case-format.md`](case-format.md).
 An agent run writes `trajectory.json` next to `run.json`.
 
+### Which models may read a private case
+
+The case set is private by default.
+Before the first run, the kit checks the model of an agent variant against the A11 private-text reader list
+(ADR-1 of plan `20261112-dfl-os-eval-cases-from-real-tasks`).
+The list holds these models:
+
+- the fleet Claude models (Opus, Sonnet, Haiku, Fable) and local `ollama/` or `local/` models (Q1 = B);
+- the z.ai GLM models: `zai/glm-*`, `zai-coding-plan/glm-*` and `z-ai/glm-*` (Q `9d3a68ce` = A);
+- Codex: `codex/gpt-5.6-sol` (Q `7c570836` = A);
+- the `opencode-go/` models (Q `e7cf56b1` = A).
+
+A model that is not on the list is refused with `executor_model_not_allowed_for_private_text`.
+The check runs before the key is read, before the sandbox starts and before a campaign is charged.
+So the refusal makes no model call and writes no file and no ledger line.
+A `patch` variant calls no model and is not checked.
+`tma route nightly` runs private golden cases with the model of each route and applies the same check.
+A route whose model is off the list gets one `run_error` and runs nothing.
+Give `--public-set` when the case set is public: then any model may run.
+The check reads the model id, not the route that carries the call.
+A model is added to the list by a pull request that cites the decision of the owner that allows it.
+
 ## Cap a campaign
 
 A model on a subscription plan bills 0 dollars per run, so a cost cap cannot stop a campaign.
@@ -232,6 +254,8 @@ tma eval campaign status --file ./c7.campaign.json
 `tma eval run --campaign` charges the repeats before the first run starts.
 The run that would pass `max_runs` is refused with `campaign_cap`, and nothing starts or is written.
 A driver that runs a model outside the kit calls `charge` before each run.
+`charge --model` applies the same private-text reader list as `tma eval run`: a model off the list is refused before the ledger is read or written.
+Give `--public-set` when the case set is public.
 A paid run is a run of a model that is not local and not a fleet Claude model.
 `status` prints the runs against the cap and the paid runs against the 200 of the A11 budget.
 The ledger is the one source of both counts.
