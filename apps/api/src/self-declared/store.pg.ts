@@ -9,6 +9,7 @@ import { agentVersionSha256 } from "@itera/contracts";
 import type { Pool, PoolClient } from "pg";
 import { SchemaNotReadyError } from "../domain/runs-store.js";
 import { hasEvalMetaSchema, hasEvalResultsSchema, hasGraderCreatedBy } from "../domain/schema-features.js";
+import { calibrationRates } from "./calibration-rates.js";
 import {
   EVAL_META_MIGRATION,
   EVAL_RESULTS_MIGRATION,
@@ -69,7 +70,9 @@ function summaryOf(t: Partial<TaskSummaryV2> | null | undefined): TaskSummaryV2 
 
 /** The grader-version fields of 0024 as the upload names them (an absent key = null). */
 function graderMetaOf(g: Partial<GraderV2>) {
-  return { proof: g.proof ?? null, calibration: g.calibration ?? null, note: g.note ?? null, author: g.author ?? null };
+  return {
+    proof: g.proof ?? null, calibration: g.calibration ?? null, test_split_sha256: g.test_split_sha256 ?? null, note: g.note ?? null, author: g.author ?? null,
+  };
 }
 
 /** The evaluation numbers of a v2 evaluation, from ALL its runs (the stored ones and this upload's). */
@@ -485,7 +488,10 @@ export class PgSelfDeclaredStore implements SelfDeclaredStore {
   /**
    * grader_versions is a registry: (tenant, id, semver, code digest) → one row, created on first use. 0024: the proof,
    * calibration, note and author of the version are set by the first upload that sends each; another value for a
-   * field that is already set is a conflict (a new value is a new semver). 0025: the row records who created it
+   * field that is already set is a conflict (a new value is a new semver). The same rule holds for the digest of the
+   * test split of a judge (test_split_sha256, 0023 column). The calibration also fills tpr and tnr (0023 columns):
+   * the API derives them from the counts (calibrationRates), so the S11 screen and GET /grader-versions/:id read
+   * them. They follow the calibration: the first calibration of a version decides them. 0025: the row records who created it
    * (created_by = the user id of principal dfl:<uuid>); the first author is kept on conflict, and a row that exists
    * with no creator stays with none. Before 0025 the insert names no created_by.
    */
@@ -499,8 +505,12 @@ export class PgSelfDeclaredStore implements SelfDeclaredStore {
     const cols = ["tenant", "grader_id", "semver", "kind", "code_sha256"];
     const params: unknown[] = [tenant, g.id, g.semver, g.kind, g.code_sha256];
     if (meta) {
-      cols.push("proof_caught", "proof_total", "calibration", "note", "author");
-      params.push(m.proof?.caught ?? null, m.proof?.total ?? null, m.calibration === null ? null : JSON.stringify(m.calibration), m.note, m.author);
+      const rates = m.calibration === null ? { tpr: null, tnr: null } : calibrationRates(m.calibration);
+      cols.push("proof_caught", "proof_total", "calibration", "tpr", "tnr", "test_split_sha256", "note", "author");
+      params.push(
+        m.proof?.caught ?? null, m.proof?.total ?? null, m.calibration === null ? null : JSON.stringify(m.calibration), rates.tpr, rates.tnr, m.test_split_sha256,
+        m.note, m.author,
+      );
     }
     if (withCreator) {
       cols.push("created_by");
@@ -515,9 +525,12 @@ export class PgSelfDeclaredStore implements SelfDeclaredStore {
              proof_caught = case when public.grader_versions.proof_total is null then excluded.proof_caught else public.grader_versions.proof_caught end,
              proof_total  = coalesce(public.grader_versions.proof_total, excluded.proof_total),
              calibration  = coalesce(public.grader_versions.calibration, excluded.calibration),
+             tpr          = coalesce(public.grader_versions.tpr, excluded.tpr),
+             tnr          = coalesce(public.grader_versions.tnr, excluded.tnr),
+             test_split_sha256 = coalesce(public.grader_versions.test_split_sha256, excluded.test_split_sha256),
              note         = coalesce(public.grader_versions.note, excluded.note),
              author       = coalesce(public.grader_versions.author, excluded.author)
-           returning id, kind, proof_caught, proof_total, calibration, note, author`
+           returning id, kind, proof_caught, proof_total, calibration, test_split_sha256, note, author`
         : `insert into public.grader_versions (${cols.join(", ")}) values (${values})
            on conflict on constraint grader_versions_key do update set kind = public.grader_versions.kind
            returning id, kind`,
@@ -527,9 +540,10 @@ export class PgSelfDeclaredStore implements SelfDeclaredStore {
     if (meta) {
       const stored = graderMetaOf({
         proof: row.proof_total === null ? null : { caught: Number(row.proof_caught), total: Number(row.proof_total) },
-        calibration: row.calibration, note: row.note, author: row.author,
+        calibration: row.calibration, test_split_sha256: row.test_split_sha256, note: row.note, author: row.author,
       });
-      for (const f of ["proof", "calibration", "note", "author"] as const) {
+      // tpr and tnr are not compared: they are a function of the calibration, which is.
+      for (const f of ["proof", "calibration", "test_split_sha256", "note", "author"] as const) {
         if (m[f] !== null && canon(stored[f]) !== canon(m[f])) {
           throw new SelfDeclaredError(409, "grader_conflict", `grader ${key} exists with another ${f}: a new value needs a new semver`);
         }

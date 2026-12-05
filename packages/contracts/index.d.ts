@@ -407,6 +407,8 @@ export interface GraderResultV3 extends GraderResult {
   proof?: { caught: number; total: number } | null;
   /** A judge only. */
   calibration?: GraderCalibration | null;
+  /** A judge only: the sha256 of the test split file that its calibration was measured on (64 lowercase hex). */
+  test_split_sha256?: string | null;
   /** At most 60 characters, the label charset. */
   note?: string | null;
   /** An actor key (a slug or a principal id). */
@@ -468,7 +470,7 @@ export declare const EMPTY_DIFF_SHA256: string;
 export declare function agentVersionSha256(agent: AgentVersion): string;
 export declare const GRADER_KINDS: readonly GraderKind[];
 export declare const CASE_MODES: readonly CaseMode[];
-export declare const GRADER_VERSION_FIELDS: readonly ('proof' | 'calibration' | 'note' | 'author')[];
+export declare const GRADER_VERSION_FIELDS: readonly ('proof' | 'calibration' | 'test_split_sha256' | 'note' | 'author')[];
 export declare const GRADER_REASON_CODES: readonly GraderReasonCode[];
 /** The grader-version fields of a grader entry as one canonical string (an absent key = null). */
 export declare function graderVersionFieldsKey(g: GraderResultV3): string;

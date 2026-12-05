@@ -23,6 +23,7 @@ const detail: GraderVersionDetail = {
 
 class FakeReader implements GraderVersionsReader {
   isReady = true;
+  override: GraderVersionDetail | null = null;
   tenants: string[] = [];
   async ready() {
     return this.isReady;
@@ -33,7 +34,7 @@ class FakeReader implements GraderVersionsReader {
     return tenant === "devfellowship" ? [item] : [];
   }
   async detail(id: string, tenant: string) {
-    return id === GV1 && tenant === "devfellowship" ? detail : null;
+    return id === GV1 && tenant === "devfellowship" ? (this.override ?? detail) : null;
   }
 }
 
@@ -76,6 +77,15 @@ describe("GET /grader-versions/:id", () => {
     const r = await get(`/grader-versions/${GV1}`, dfl(ALICE));
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ id: GV1, tpr: 0.9, tnr: 0.8, proof: { caught: 3, total: 3 }, calibration: { nLabels: 30 }, recentRuns: [{ pass: true }] });
+  });
+  it("returns tpr, tnr and testSplitSha256 of a calibrated judge version, not null (C6-GV-COLUMNS)", async () => {
+    // What the upload writes for 40 / 3 / 39 / 4 counts and a test split digest (PgSelfDeclaredStore, calibrationRates).
+    reader.override = { ...detail, tpr: 0.9302, tnr: 0.9069, testSplitSha256: "9".repeat(64) };
+    const r = await get(`/grader-versions/${GV1}`, dfl(ALICE));
+    expect(r.status).toBe(200);
+    expect(r.json.tpr).toBe(0.9302);
+    expect(r.json.tnr).toBe(0.9069);
+    expect(r.json.testSplitSha256).toBe("9".repeat(64));
   });
   it("answers 401, 404 for another tenant's id and a non uuid, and 503", async () => {
     expect((await get(`/grader-versions/${GV1}`)).status).toBe(401);

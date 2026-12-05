@@ -10,7 +10,7 @@
 // schemas/local-result-v2.schema.json. The case and the variant are independent (parent plan ADR-26): an
 // upload is one crossing of the two. v1 stays accepted with its own key and limits.
 // tma-local-result/3 (same plan, T9, T10 and T11; ADR-3: "A new field needs a contract PR (/3)") is /2 plus the
-// optional case task summary, the grader version fields (proof, calibration, note, author), the label fields
+// optional case task summary, the grader version fields (proof, calibration, test_split_sha256, note, author), the label fields
 // (reason_code, labeler) and a run trajectory of tma-trajectory/1 or tma-trajectory/2; its closed schema is
 // schemas/local-result-v3.schema.json. /2 is unchanged and stays accepted; /3 has the /2 limits and rules.
 import { createHash } from 'node:crypto';
@@ -152,7 +152,8 @@ export function validateLocalResultV2(value) {
  * Validate a parsed tma-local-result/3: the closed schema (a run trajectory of tma-trajectory/1 or /2, the optional
  * task summary, grader version and label fields), the /2 rules, and the /3 rules: a grader proof catches at most its
  * planted bugs; calibration belongs to a judge and its 2x2 table adds up to n_test (at most n_labels); every run that
- * names a grader version sends the same proof, calibration, note and author.
+ * names a grader version sends the same proof, calibration, test split digest, note and author; the digest, like
+ * calibration, belongs to a judge.
  * @param {unknown} value
  */
 export function validateLocalResultV3(value) {
@@ -205,7 +206,7 @@ function checkedV2(v) {
       const first = versionFields.get(version);
       if (first === undefined) versionFields.set(version, fields);
       else if (first !== fields) {
-        issues.push({ code: 'inconsistent', path: `/runs/${i}/graders/${j}`, message: `proof, calibration, note and author of grader version ${version} differ from an earlier run` });
+        issues.push({ code: 'inconsistent', path: `/runs/${i}/graders/${j}`, message: `proof, calibration, test_split_sha256, note and author of grader version ${version} differ from an earlier run` });
       }
     });
     if (run.status === 'infra_error' && run.infra_ok) {
@@ -218,13 +219,14 @@ function checkedV2(v) {
 }
 
 /** The keys of a grader entry that belong to the grader VERSION (grader_versions), not to one result. */
-export const GRADER_VERSION_FIELDS = /** @type {const} */ (['proof', 'calibration', 'note', 'author']);
+export const GRADER_VERSION_FIELDS = /** @type {const} */ (['proof', 'calibration', 'test_split_sha256', 'note', 'author']);
 /** The closed reason of a label (grader_results.reason_code; the S13 chips). */
 export const GRADER_REASON_CODES = /** @type {const} */ (['wrong_sha', 'no_check', 'partial', 'other']);
 
 /**
  * The cross-field rules of the optional grader-version fields of /3 (plan T11): a proof catches at most the planted bugs;
- * calibration belongs to a judge, and its 2x2 table adds up to the test split, which is at most the labels.
+ * calibration and the test split digest belong to a judge, and the 2x2 table adds up to the test split, which is at most
+ * the labels.
  * @param {any} g a schema-valid grader entry
  * @param {string} at its JSON pointer
  * @returns {LocalResultIssue[]}
@@ -241,6 +243,9 @@ function graderVersionIssues(g, at) {
     const sum = c.tp + c.fn + c.tn + c.fp;
     if (sum !== c.n_test) issues.push({ code: 'inconsistent', path: `${at}/calibration/n_test`, message: `is ${c.n_test}; tp + fn + tn + fp is ${sum}` });
     if (c.n_test > c.n_labels) issues.push({ code: 'inconsistent', path: `${at}/calibration/n_test`, message: `is ${c.n_test}, more than n_labels ${c.n_labels}` });
+  }
+  if (g.test_split_sha256 != null && g.kind !== 'judge') {
+    issues.push({ code: 'inconsistent', path: `${at}/test_split_sha256`, message: 'is for a judge only (kind judge)' });
   }
   return issues;
 }

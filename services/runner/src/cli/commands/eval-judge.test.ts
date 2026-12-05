@@ -61,6 +61,33 @@ describe('judge grader kind (C3 T5)', () => {
     expect(caseVerdict([r])).toEqual({ infra_ok: true, pass: true, score: 100 });
   });
 
+  it('the label floor: 29 pass or 29 fail test labels at 1.0 / 1.0 is a side signal; 30 + 30 at 0.90 / 0.90 is decisive (C6-GV-COLUMNS)', async () => {
+    // The pilot of the finding: 3 pass and 3 fail labels, every verdict right.
+    expect(calibrationGate(cal(3, 0, 3, 0))).toBe('judge_not_calibrated: test pass labels 3 < 30, test fail labels 3 < 30');
+    expect(calibrationGate(cal(29, 0, 31, 0))).toBe('judge_not_calibrated: test pass labels 29 < 30');
+    expect(calibrationGate(cal(31, 0, 29, 0))).toBe('judge_not_calibrated: test fail labels 29 < 30');
+    expect(calibrationGate(cal(29, 0, 29, 0))).toBe('judge_not_calibrated: test pass labels 29 < 30, test fail labels 29 < 30');
+    // 30 + 30 is the floor itself: 0.90 / 0.90 passes, 1.0 / 1.0 passes, and a rate under the bar still fails first in the reason.
+    expect(calibrationGate(cal(27, 3, 27, 3))).toBeNull();
+    expect(calibrationGate(cal(30, 0, 30, 0))).toBeNull();
+    expect(calibrationGate(cal(26, 4, 27, 3))).toBe('judge_not_calibrated: TPR 0.87 < 0.90');
+    expect(calibrationGate(cal(25, 4, 27, 3))).toBe('judge_not_calibrated: TPR 0.86 < 0.90, test pass labels 29 < 30');
+    // Through the grader: a small pilot is a side signal even when the entry asks for decisive; 30 + 30 is decisive.
+    const pilot = await run(judgesDir(cal(29, 0, 29, 0)), true);
+    expect(pilot).toMatchObject({ decisive: false, infra_ok: true, pass: true });
+    expect(pilot.reason).toBe('judge_not_calibrated: test pass labels 29 < 30, test fail labels 29 < 30');
+    // ... and the case verdict ignores it, as it ignores any side signal.
+    const code: GraderResult = { id: 'hidden-tests', version: '1', code_sha256: null, kind: 'code', pass: true, score: 80, weight: 1, hard_gate: false, decisive: true, infra_ok: true, reason: null };
+    expect(caseVerdict([code, { ...pilot, pass: false, score: 0, hard_gate: true }])).toEqual(caseVerdict([code]));
+    expect(await run(judgesDir(cal(27, 3, 27, 3)), true)).toMatchObject({ decisive: true, infra_ok: true, pass: true });
+  });
+
+  it('a dev measurement is judged on its rates only: the floor belongs to the test split', () => {
+    expect(calibrationGate(cal(15, 0, 15, 0))).not.toBeNull();
+    expect(calibrationGate(cal(15, 0, 15, 0), { checkFloor: false })).toBeNull();
+    expect(calibrationGate(cal(13, 2, 15, 0), { checkFloor: false })).toBe('judge_not_calibrated: TPR 0.87 < 0.90');
+  });
+
   it('a good calibration is still a side signal when the entry does not ask for decisive', async () => {
     expect((await run(judgesDir(cal(90, 10, 90, 10)), undefined)).decisive).toBe(false);
     expect((await run(judgesDir(cal(90, 10, 90, 10)), false)).decisive).toBe(false);

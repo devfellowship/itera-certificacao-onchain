@@ -512,12 +512,17 @@ On success the command prints:
 
 ```text
 judge calibration: n_labels <n>, n_test <n>, tp <n> fn <n> tn <n> fp <n>
+test split sha256: <64 hex>
 gate: decisive allowed (TPR and TNR >= 0.90)
 written to <path>/judges/<id>/<semver>/calibration.json
 ```
 
 A judge is decisive only if TPR and TNR are both 0.90 or more on the test split.
+The test split must also hold at least 30 pass labels and at least 30 fail labels.
+Below that floor the judge stays a side signal, whatever its rates are.
 Else the line says `gate: side signal only` and gives the reason.
+The command writes the digest of the test split file as `test_split_sha256` in `calibration.json`.
+The upload sends it as the grader field `test_split_sha256` (see the upload contract), not inside `calibration`.
 A case sets `decisive: true` for a judge.
 The flag counts only with a passing calibration file.
 

@@ -369,7 +369,7 @@ describe('tma eval judge calibrate (C3 T11)', () => {
     const io = captureIo();
     expect(await makeEvalCommand({ judgeFn: j.fn, now: () => new Date('2026-11-13T12:00:00Z') }).main(args(repo), io), io.errText()).toBe(0);
     const c = JSON.parse(readFileSync(calFile(repo), 'utf-8'));
-    expect(Object.keys(c).sort()).toEqual(['fn', 'fp', 'n_labels', 'n_test', 'realigned_at', 'tn', 'tp']);
+    expect(Object.keys(c).sort()).toEqual(['fn', 'fp', 'n_labels', 'n_test', 'realigned_at', 'test_split_sha256', 'tn', 'tp']);
     expect(c.tp + c.fn + c.tn + c.fp).toBe(86);
     expect(c).toMatchObject({ n_labels: 116, n_test: 86, realigned_at: '2026-11-13T12:00:00.000Z' });
     // The judge answered only the test split (ids 31..116).

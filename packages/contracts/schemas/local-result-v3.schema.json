@@ -682,6 +682,15 @@
             }
           }
         },
+        "test_split_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$",
+          "maxLength": 64,
+          "description": "Optional, a judge only, a property of the grader VERSION: the sha256 of the test split file its calibration was measured on. Every run that names the same version must send the same value."
+        },
         "note": {
           "type": [
             "string",
