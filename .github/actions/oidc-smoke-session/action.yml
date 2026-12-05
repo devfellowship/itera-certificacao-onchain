@@ -1,0 +1,114 @@
+# COPY of devfellowship/dfl-ci/.github/actions/oidc-smoke-session/action.yml at 7d1dc7bc (dfl-ci main, 2026-12-05).
+# Why a copy: this repo is PUBLIC, and a public repository cannot use an action from a private repository
+# (dfl-ci is private). The action holds no secret: it asks GitHub for an OIDC token and trades it with the DFL
+# token broker. Keep it equal to the dfl-ci file (a change there is a change here, in the same week).
+name: OIDC smoke session
+description: >-
+  Gets a short-lived smoke-user session (access + refresh token, at most 15 min) from the DFL
+  agent-token broker by GitHub OIDC attestation. No password and no repository secret.
+  Plan 20261117-short-lived-agent-credentials, P4-T1/P4-T2 (ADR-4).
+  The calling job needs `permissions: id-token: write`, and its repository + workflow file + ref
+  need a `github-oidc` row in dfl-infra:vps/_agent-token-policy.yaml. The broker matches the
+  claims `repository`, `job_workflow_ref` and `ref` exactly.
+  The tokens are masked and exist only as step outputs (never a file in the workspace).
+  With `expect: deny` the step passes only when the broker refuses (403); it is for the deny probe.
+  `purpose: api` (P4-T2) gets a 15 min AGENT token for an agent slug (for example schema-catalog), access token only:
+  it replaces an agent password secret in CI. The policy row must list the slug and purpose api; the broker also matches
+  the claim `event_name`, and a same-repo PR into the row branch through `base_ref`.
+
+inputs:
+  slug:
+    description: "Broker slug: smoke or deny-smoke (purpose browser), or an agent slug (purpose api)."
+    required: false
+    default: smoke
+  purpose:
+    description: "browser (default, smoke slugs: access + refresh token) or api (agent slugs: access token only)."
+    required: false
+    default: browser
+  expect:
+    description: "allow (default): fail unless a session comes back. deny: fail unless the broker answers 403."
+    required: false
+    default: allow
+  broker-url:
+    description: "Broker route."
+    required: false
+    default: https://learn.devfellowship.com/v1/agent-token/github-oidc
+
+outputs:
+  access-token:
+    description: "Supabase access token of the smoke user (masked). Empty with expect deny."
+    value: ${{ steps.session.outputs.access-token }}
+  refresh-token:
+    description: "Supabase refresh token of the smoke user (masked). Dies at the broker TTL end. Empty with purpose api."
+    value: ${{ steps.session.outputs.refresh-token }}
+  expires-at:
+    description: "Broker TTL end, epoch seconds."
+    value: ${{ steps.session.outputs.expires-at }}
+  deny-reason:
+    description: "The broker reason with expect deny (for example ref_not_allowed)."
+    value: ${{ steps.session.outputs.deny-reason }}
+
+runs:
+  using: composite
+  steps:
+    - id: session
+      shell: bash
+      env:
+        SLUG: ${{ inputs.slug }}
+        PURPOSE: ${{ inputs.purpose }}
+        EXPECT: ${{ inputs.expect }}
+        BROKER_URL: ${{ inputs.broker-url }}
+      run: |
+        set -euo pipefail
+        case "$PURPOSE" in browser|api) ;; *) echo "::error::purpose must be browser or api"; exit 2;; esac
+        [[ "$SLUG" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::slug must match [a-z0-9][a-z0-9-]{0,62}"; exit 2; }
+        # A smoke slug is browser-only and every other slug is api-only (the broker refuses the rest too).
+        case "$SLUG" in
+          smoke|deny-smoke) [ "$PURPOSE" = browser ] || { echo "::error::a smoke slug needs purpose browser"; exit 2; } ;;
+          *) [ "$PURPOSE" = api ] || { echo "::error::an agent slug needs purpose api"; exit 2; } ;;
+        esac
+        case "$EXPECT" in allow|deny) ;; *) echo "::error::expect must be allow or deny"; exit 2;; esac
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+          echo "::error::no OIDC request URL: the job needs 'permissions: id-token: write'"
+          exit 2
+        fi
+        # 1. The GitHub OIDC token for the broker audience. Masked at once.
+        oidc="$(curl -sS --fail --max-time 20 \
+          -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+          "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=dfl-agent-token" | jq -r '.value // empty')"
+        if [ -z "$oidc" ]; then echo "::error::GitHub gave no OIDC token"; exit 1; fi
+        echo "::add-mask::${oidc}"
+        # 2. Exchange it. The body goes on stdin (no token in an argv, no file in the workspace).
+        resp="$(printf '%s' "$oidc" \
+          | jq -Rs --arg slug "$SLUG" --arg purpose "$PURPOSE" '{slug: $slug, purpose: $purpose, token: .}' \
+          | curl -sS --max-time 30 -X POST -H 'Content-Type: application/json' \
+              --data-binary @- -w '\n%{http_code}' "$BROKER_URL")"
+        unset oidc
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        unset resp
+        if [ "$code" = 200 ]; then
+          access="$(printf '%s' "$body" | jq -r '.access_token // empty')"
+          refresh="$(printf '%s' "$body" | jq -r '.refresh_token // empty')"
+          exp="$(printf '%s' "$body" | jq -r '.expires_at // empty')"
+          unset body
+          [ -n "$access" ] && echo "::add-mask::${access}"
+          [ -n "$refresh" ] && echo "::add-mask::${refresh}"
+          if [ -z "$access" ] || { [ "$PURPOSE" = browser ] && [ -z "$refresh" ]; }; then echo "::error::broker answered 200 without a session"; exit 1; fi
+          if [ "$EXPECT" = deny ]; then echo "::error::expected a refusal, the broker issued a session"; exit 1; fi
+          {
+            echo "access-token=${access}"
+            echo "refresh-token=${refresh}"
+            echo "expires-at=${exp}"
+          } >> "$GITHUB_OUTPUT"
+          echo "broker: session issued for ${SLUG}, expires_at ${exp}"
+          exit 0
+        fi
+        # A refusal body holds fixed strings only ({"error","reason"}).
+        reason="$(printf '%s' "$body" | jq -r '.reason // .error // "unknown"' 2>/dev/null || echo unknown)"
+        unset body
+        echo "deny-reason=${reason}" >> "$GITHUB_OUTPUT"
+        echo "broker: HTTP ${code}, reason ${reason}"
+        if [ "$EXPECT" = deny ] && [ "$code" = 403 ]; then exit 0; fi
+        echo "::error::broker refused the session (HTTP ${code}, reason ${reason})"
+        exit 1
