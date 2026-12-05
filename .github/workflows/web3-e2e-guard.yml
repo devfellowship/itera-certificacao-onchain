@@ -167,6 +167,15 @@ jobs:
         env:
           ITERA_PG_TEST_URL: ${{ env.DATABASE_URL_ADMIN }}
 
+      # C6-JUDGE-UPLOAD: the body that `tma eval judge upload` builds from a real calibrate output (the real digest of the test
+      # split file) on the real tables: tpr and tnr cut to 4 decimals and the digest on grader_versions, the same upload again
+      # is unchanged, other counts for the version are 409 grader_conflict, and no review queue lists the carrier run.
+      - name: Judge calibration upload (Postgres)
+        working-directory: apps/api
+        run: npx vitest run src/self-declared/judge-upload.pg.test.ts
+        env:
+          ITERA_PG_TEST_URL: ${{ env.DATABASE_URL_ADMIN }}
+
       # C4-T10: POST /eval-results/recompute — the back-fill of run_actions.step_kind of hosted rows written before 0024:
       # owner scope, admin scope, only NULL values, never a self-declared run; a second call changes 0 rows.
       - name: Recompute derived step kinds (Postgres)

@@ -1,11 +1,11 @@
-// `tma eval case|run|campaign|grade|diff|trajectory|upload|grader prove|judge calibrate` (plan 20261112-tma-c3-eval-repo-kit-docs T3, T4, ADR-4): the eval kit.
+// `tma eval case|run|campaign|grade|diff|trajectory|upload|grader prove|judge calibrate|judge upload` (plan 20261112-tma-c3-eval-repo-kit-docs T3, T4, ADR-4): the eval kit.
 // A case manifest (tma-case/1, from the private eval repo) becomes a case folder on the host; a variant
 // runs N times in the TMA sandbox; the case graders grade each run by id@version; diff compares a
 // variant with the baseline. Everything stays on the host until `tma eval upload` (T4) sends the numbers,
 // the digests and the structural trajectory (tma-local-result/2). `tma eval trajectory` reads a harness
 // trace into a tma-trajectory/1 record with redacted targets.
 import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { flag, flagList, has, numberFlag, parseArgs, required, type ParsedArgs } from '../args.js';
 import type { Command, Io } from '../command.js';
 import { apiUrl, childEnv, CliError, userModelKey } from '../env.js';
@@ -30,6 +30,7 @@ import { RUN_COST_USAGE, runCostMain } from '../eval/run-cost.js';
 import { dryRunGrade } from '../eval/dry-run.js';
 import { proveGrader } from '../eval/prove.js';
 import { assertJudgeModelAllowed, calibrateJudge } from '../eval/calibrate.js';
+import { buildJudgeUploadBody, readJudgeCalibration } from '../eval/judge-upload.js';
 import { JUDGE_LABELS_USAGE, judgeLabelsMain } from '../eval/calibration-labels.js';
 import type { JudgeFn } from '../eval/judge.js';
 import { ALIEN01_ANSWER_SCHEMA, ALIEN01_MAX_TEXT_CHARS, ALIEN01_RELAY_PROMPT_MAX_BYTES, alien01Complete, judgeProviderRoute, judgeRunnerConfig, localCommandComplete, makeModelJudgeFn, openrouterComplete, type RunInfer } from '../eval/judge-runner.js';
@@ -129,6 +130,21 @@ const JUDGE_CALIBRATE_USAGE = `usage: tma eval judge calibrate --judge <id> --ve
   --max-calls     the most model calls of one command (default 50, at most 1000): one call per test item, no retry.
                   Off or over the cap, an item is not measured and no calibration.json is written.`;
 
+const JUDGE_UPLOAD_USAGE = `usage: tma eval judge upload --judge <id> --version <semver> --model <judge model id> --agent <agent id>
+                              [--repo <eval repo>] [--judges-dir <dir>] [--dry-run]
+  Sends judges/<id>/<semver>/calibration.json (written by tma eval judge calibrate) as the grader version fields of ONE
+  tma-local-result/3 body: calibration {n_labels, n_test, tp, fn, tn, fp, realigned_at} and test_split_sha256. The API
+  writes them on the judge version and derives tpr and tnr, so the studio calibration screen shows the measurement.
+  realigned_at is cut to the date (YYYY-MM-DD). The digest is a grader field, never a key of calibration.
+  The body needs a run. The carrier is one minimal trace_review run per judge version: the case
+  judge-calibration-<id>-<semver> (use case judge/calibration), no session and no step, never graded (infra_ok false).
+  The grader row on it has no verdict. The code digest of the judge is sha256(judges/<id>/<semver>/rubric.md).
+  --model    the judge model that measured the calibration (the same as in tma eval judge calibrate): the carrier agent.
+  --dry-run  build and validate the body, print it, and send nothing (no network call).
+  Refuses, and sends nothing, a record that the contract refuses: counts that do not add up (tp + fn + tn + fp is not
+  n_test), a digest that is not 64 lowercase hex, a missing digest, a date that is not a date. The same record again
+  answers unchanged. A version that already holds other values is 409 grader_conflict: a new value needs a new semver.`;
+
 const DIFF_USAGE = `usage: tma eval diff <baseline> <variant>
   Two variant folders (<case>/${CASE_RUNS_DIR}/<sha12>), two run folders, or two files.
   Files diff by type: .diff/.patch code, .json tree, .md sections + lines, other text lines.`;
@@ -180,7 +196,7 @@ const REVIEW_BATCH_USAGE = `usage: tma eval review-batch --batch <rows.jsonl> --
                   The run stays ungraded (infra_ok false). Off unless --runner on; the cap (default 50) counts calls.`;
 
 const USAGE = [
-  'usage: tma eval <case|run|campaign|grade|diff|trajectory|upload|cost|review-batch|workflow-labels|grader prove|judge calibrate|judge labels|judge texts> ...   (the eval kit: plan C3)',
+  'usage: tma eval <case|run|campaign|grade|diff|trajectory|upload|cost|review-batch|workflow-labels|grader prove|judge calibrate|judge upload|judge labels|judge texts> ...   (the eval kit: plan C3)',
   '',
   CASE_USAGE,
   '',
@@ -205,6 +221,8 @@ const USAGE = [
   GRADER_PROVE_USAGE,
   '',
   JUDGE_CALIBRATE_USAGE,
+  '',
+  JUDGE_UPLOAD_USAGE,
   '',
   JUDGE_LABELS_USAGE,
   '',
@@ -540,11 +558,41 @@ async function graderMain(argv: string[], io: Io): Promise<number> {
   return proof.ok ? 0 : 1;
 }
 
+/** `tma eval judge upload`: the calibration record of one judge version becomes the grader version fields of one upload. */
+async function judgeUploadMain(rest: string[], io: Io, deps: EvalCommandDeps): Promise<number> {
+  const a = parseArgs(rest, { judge: {}, version: {}, model: {}, agent: {}, repo: {}, 'judges-dir': {}, 'dry-run': { boolean: true } });
+  const judgeId = required(a, 'judge', JUDGE_UPLOAD_USAGE);
+  const version = required(a, 'version', JUDGE_UPLOAD_USAGE);
+  const model = required(a, 'model', JUDGE_UPLOAD_USAGE);
+  const agentId = checkAgentId(required(a, 'agent', JUDGE_UPLOAD_USAGE));
+  const judgesDir = flag(a, 'judges-dir') ?? join(resolve(flag(a, 'repo') ?? process.cwd()), 'judges');
+  const { calibration, rubric, file } = await readJudgeCalibration(judgesDir, judgeId, version);
+  // Every refusal is before the first network call: the body is built and validated with the API's own validator.
+  const body = buildJudgeUploadBody({ agentId, judgeId, version, model, calibration, rubric });
+  const g = body.runs[0]!.graders[0] as unknown as { code_sha256: string; calibration: { n_labels: number; n_test: number; tp: number; fn: number; tn: number; fp: number; realigned_at: string | null }; test_split_sha256: string };
+  const k = g.calibration;
+  const rate = (n: number, d: number) => (d === 0 ? 'n/a' : (Math.floor((n / d) * 10000) / 10000).toFixed(4));
+  io.err(`[tma eval] judge ${judgeId}@${version} (code ${g.code_sha256.slice(0, 12)}): n_labels ${k.n_labels}, n_test ${k.n_test}, tp ${k.tp} fn ${k.fn} tn ${k.tn} fp ${k.fp}, TPR ${rate(k.tp, k.tp + k.fn)} TNR ${rate(k.tn, k.tn + k.fp)}, realigned ${k.realigned_at}, test split ${g.test_split_sha256.slice(0, 12)} (from ${file})`);
+  io.err(`[tma eval] carrier: case ${body.case.case_key}, ${body.format}, one ungraded run`);
+  if (has(a, 'dry-run')) {
+    io.err('dry run: this is exactly what tma eval judge upload sends; nothing is sent:');
+    io.out(JSON.stringify(body, null, 2));
+    return 0;
+  }
+  const env = deps.env ?? process.env;
+  const base = apiUrl(env);
+  const token = requireSession(base, (deps.now ?? (() => new Date()))().getTime(), env).session_token;
+  const r = await postResult({ base, body, label: `${body.case.case_key} / ${body.variant.label}`, dryRun: false, token, fetchImpl: deps.fetchImpl, io });
+  if (!r.ok && r.status === 409) io.err(`judge ${judgeId}@${version} already holds other values on the API: a new value needs a new semver (calibrate and upload a new version).`);
+  return r.ok ? 0 : 1;
+}
+
 async function judgeMain(argv: string[], io: Io, deps: EvalCommandDeps): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === 'labels') return judgeLabelsMain(rest, io, deps);
   if (sub === 'texts') return judgeTextsMain(rest, io);
-  if (sub !== 'calibrate') throw new CliError(`${sub ? `unknown eval judge command: ${sub}` : 'give an eval judge command'}\n${JUDGE_CALIBRATE_USAGE}\n\n${JUDGE_LABELS_USAGE}\n\n${JUDGE_TEXTS_USAGE}`);
+  if (sub === 'upload') return judgeUploadMain(rest, io, deps);
+  if (sub !== 'calibrate') throw new CliError(`${sub ? `unknown eval judge command: ${sub}` : 'give an eval judge command'}\n${JUDGE_CALIBRATE_USAGE}\n\n${JUDGE_UPLOAD_USAGE}\n\n${JUDGE_LABELS_USAGE}\n\n${JUDGE_TEXTS_USAGE}`);
   const a = parseArgs(rest, { judge: {}, version: {}, model: {}, repo: {}, 'labels-dir': {}, 'judges-dir': {}, 'public-set': { boolean: true }, 'texts-dir': {}, runner: {}, 'max-calls': {}, split: {}, 'verdicts-out': {}, provider: {}, 'alien01-cmd': {}, 'allow-openrouter': { boolean: true }, 'dry-run': { boolean: true } });
   const model = required(a, 'model', JUDGE_CALIBRATE_USAGE);
   const flagsOf = { runner: flag(a, 'runner'), maxCalls: flag(a, 'max-calls'), provider: flag(a, 'provider'), allowOpenrouter: has(a, 'allow-openrouter'), model };
@@ -635,7 +683,7 @@ async function diffMain(argv: string[], io: Io): Promise<number> {
 export function makeEvalCommand(deps: EvalCommandDeps = {}): Command {
   return {
     name: 'eval',
-    summary: 'The eval kit: case folder, run a variant N times, grade by id@version, diff, trajectory, upload, grader prove, judge calibrate',
+    summary: 'The eval kit: case folder, run a variant N times, grade by id@version, diff, trajectory, upload, grader prove, judge calibrate, judge upload',
     usage: USAGE,
     async main(argv, io) {
       const [sub, ...rest] = argv;

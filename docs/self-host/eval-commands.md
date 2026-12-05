@@ -17,6 +17,7 @@ Run them from the folder `services/runner` of the clone.
 5. `tma eval trajectory`: read a harness trace into a structural record.
 6. `tma eval upload`: send the numbers.
 7. `tma eval grader prove` and `tma eval judge calibrate`: prove a grader.
+8. `tma eval judge upload`: send the calibration of a judge version.
 
 Docker must run for steps 2 and 3.
 The case file format is in [`case-format.md`](case-format.md).
@@ -542,6 +543,51 @@ Without a runner, the command stops with this message:
 the judge did not measure <n> of <n> test item(s): no calibration.json is written
 ```
 
+## Upload a calibration
+
+`tma eval judge calibrate` writes `judges/<id>/<semver>/calibration.json` on your host.
+`tma eval judge upload` sends it, so the studio calibration screen shows the measurement.
+
+```bash
+tma eval judge upload --judge <id> --version <semver> --model <judge model id> --agent <agent id> --repo <eval repo folder> --dry-run
+tma eval judge upload --judge <id> --version <semver> --model <judge model id> --agent <agent id> --repo <eval repo folder>
+```
+
+The first command builds and checks the body, prints it, and sends nothing.
+The second command sends it.
+`--model` is the judge model that measured the calibration, the same as in `tma eval judge calibrate`.
+`--judges-dir <dir>` replaces `<eval repo folder>/judges`.
+
+The body is a `tma-local-result/3` body.
+The judge grader carries two fields of the judge version:
+
+- `calibration` holds `n_labels`, `n_test`, `tp`, `fn`, `tn`, `fp` and `realigned_at`.
+  `realigned_at` is cut to the date (`2026-11-17`), because `calibrate` writes a full time and the contract takes a date only.
+- `test_split_sha256` is the digest of the test split file.
+  It is a field of the grader, never a key of `calibration`.
+
+The API stores the counts and the digest on the judge version.
+It derives `tpr` and `tnr` from the counts, cut to 4 decimals.
+The code digest of the judge is the sha256 of `judges/<id>/<semver>/rubric.md`.
+
+A body needs a run.
+The command sends one minimal run for each judge version: the case `judge-calibration-<id>-<semver>` of the use case `judge/calibration`.
+The run has no session and no step.
+It is never graded (`infra_ok` false), so no comparison counts it.
+The grader row on it has no verdict (`pass` false, `score` null, `weight` 0, `decisive` false).
+
+The command refuses a record, and sends nothing, in these cases:
+
+- `tp + fn + tn + fp` is not `n_test`, or `n_test` is more than `n_labels`.
+- `test_split_sha256` is missing, or it is not 64 lowercase hex characters.
+- `realigned_at` is not a UTC time or a date.
+- `calibration.json` has a key that the contract does not take.
+- `rubric.md` is missing.
+
+The same record again answers `unchanged`.
+A version that holds other values on the API answers `409 grader_conflict`.
+A new value needs a new semver.
+
 ## What stays on the host and what is uploaded
 
 | Item | Where it stays |
@@ -556,6 +602,8 @@ the judge did not measure <n> of <n> test item(s): no calibration.json is writte
 | Scores, status, counts, wall time, cost, tokens | Uploaded |
 | The grader id, version and code digest | Uploaded |
 | The case key, the use case and the manifest digest | Uploaded |
+| The calibration counts, the date and the test split digest of a judge | Uploaded by `tma eval judge upload` |
+| The labels, the verdicts and the rubric text | Host. Only the sha256 of the rubric and of the test split file are uploaded. |
 
-`tma eval upload` is the only eval command that sends data.
+`tma eval upload`, `tma eval review-batch` and `tma eval judge upload` send data.
 Read [`upload-contract.md`](upload-contract.md) for each field.
