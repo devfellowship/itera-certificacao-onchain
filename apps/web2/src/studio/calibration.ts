@@ -132,3 +132,8 @@ export async function loadJudge(judge: JudgeId): Promise<JudgeCalibration> {
 export function calibrateCommand(judge: string, semver: string | null, model: string | null): string {
   return `tma eval judge calibrate --judge ${judge} --version ${semver ?? '<semver>'} --model ${model && modelAllowed(model) ? model : '<model id>'}`
 }
+
+/** The copy command of the upload run after calibration (the studio never runs it). The studio does not know the agent id, so it stays a placeholder. */
+export function uploadCommand(judge: string, semver: string | null, model: string | null): string {
+  return `tma eval judge upload --judge ${judge} --version ${semver ?? '<semver>'} --model ${model && modelAllowed(model) ? model : '<model id>'} --agent <agent id>`
+}

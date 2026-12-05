@@ -13,7 +13,7 @@
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { CopyCommand } from './CopyCommand'
-import { calibrateCommand, isKnownJudge, JUDGE_BAR, loadJudge, pct, shownModel, type JudgeCalibration } from './calibration'
+import { calibrateCommand, isKnownJudge, JUDGE_BAR, loadJudge, pct, shownModel, uploadCommand, type JudgeCalibration } from './calibration'
 import { MeasuredVersion, RateBar, VersionTrend } from './CalibrationParts'
 import { GraderDryRunPanel } from './GraderDryRunPanel'
 import { decideOf } from './grader-library'
@@ -193,7 +193,10 @@ function LabeledPanel({ c, version }: { c: JudgeCalibration; version?: string | 
       <div className="grd-aside__actions">
         <div className="grd-full">
           <span className="tma-label">Measure on your host</span>
-          <CopyCommand command={calibrateCommand(c.judge, v?.semver ?? null, v?.judgeModelId ?? null)} title="Calibrate" testId="judge-command" />
+          <div className="grd-panel">
+            <CopyCommand command={calibrateCommand(c.judge, v?.semver ?? null, v?.judgeModelId ?? null)} title="Calibrate" testId="judge-command" />
+            <CopyCommand command={uploadCommand(c.judge, v?.semver ?? null, v?.judgeModelId ?? null)} title="Upload" testId="judge-upload-command" />
+          </div>
         </div>
       </div>
       {v && <GraderDryRunPanel grader={`${v.graderId}@${v.semver}`} kind="judge" />}
