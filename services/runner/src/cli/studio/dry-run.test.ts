@@ -102,7 +102,8 @@ beforeAll(async () => {
   grader('slow', '1.0.0', { kind: 'code', entry: 'grade.py' }, { 'grade.py': SLOW });
   grader('judge-ok', '1.0.0', { kind: 'judge', model: 'anthropic/claude-haiku-5.5' }, {
     'rubric.md': 'Fail when the output misses the expected text.',
-    'calibration.json': JSON.stringify({ n_labels: 30, n_test: 20, tp: 10, fn: 0, tn: 10, fp: 0 }),
+    // A calibrated judge: 1.0 / 1.0 on a test split at the label floor (30 pass + 30 fail; C6-GV-COLUMNS).
+    'calibration.json': JSON.stringify({ n_labels: 90, n_test: 60, tp: 30, fn: 0, tn: 30, fp: 0 }),
   });
   grader('judge-local', '1.0.0', { kind: 'judge', model: 'ollama/qwen3:8b' }, { 'rubric.md': 'r' });
   grader('judge-throws', '1.0.0', { kind: 'judge', model: 'anthropic/claude-sonnet-5.5' }, { 'rubric.md': 'THROW' });

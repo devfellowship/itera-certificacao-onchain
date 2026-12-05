@@ -476,6 +476,39 @@ describe('tma-local-result/3 — grader version and label fields (plan T11)', ()
     expect(issuesV3(withGrader({ ...judge, calibration: { ...CAL, realigned_at: 'yesterday' } })))
       .toContainEqual(expect.objectContaining({ path: '/runs/0/graders/0/calibration/realigned_at' }));
   });
+  it('takes test_split_sha256 (64 lowercase hex) on a judge only; a /2 body refuses it (C6-GV-COLUMNS)', () => {
+    const DIGEST = 'ab12'.repeat(16);
+    const j = v3();
+    for (const run of j.runs) run.graders.push(grader({ ...judge, calibration: CAL, test_split_sha256: DIGEST, decisive: false }));
+    expect(issuesV3(j)).toEqual([]);
+    // The digest alone (no counts) and an explicit null are fine on a judge.
+    expect(issuesV3(withGrader({ ...judge, test_split_sha256: DIGEST }))).toEqual([]);
+    expect(issuesV3(withGrader({ ...judge, test_split_sha256: null }))).toEqual([]);
+    // A code or human grader has no test split: refused like calibration, with 'inconsistent'.
+    expect(issuesV3(withGrader({ test_split_sha256: DIGEST })))
+      .toContainEqual(expect.objectContaining({ code: 'inconsistent', path: '/runs/0/graders/0/test_split_sha256' }));
+    expect(issuesV3(withGrader({ kind: 'human', test_split_sha256: DIGEST })))
+      .toContainEqual(expect.objectContaining({ code: 'inconsistent', path: '/runs/0/graders/0/test_split_sha256' }));
+    expect(issuesV3(withGrader({ test_split_sha256: null }))).toEqual([]);
+    // Shape: 64 lowercase hex only.
+    for (const bad of ['AB12'.repeat(16), 'ab12'.repeat(15), `${'ab12'.repeat(16)}0`, 'not a digest', 5]) {
+      expect(issuesV3(withGrader({ ...judge, test_split_sha256: bad })), String(bad)).toContainEqual(expect.objectContaining({ path: '/runs/0/graders/0/test_split_sha256' }));
+    }
+    // A /2 body has no such key.
+    const two = v3();
+    two.runs[0].graders[0] = { ...two.runs[0].graders[0], ...judge, test_split_sha256: DIGEST };
+    const r = validateLocalResultV2({ ...two, format: 'tma-local-result/2' });
+    expect(r.ok).toBe(false);
+  });
+  it('refuses two runs that name the same judge version with another test_split_sha256 (C6-GV-COLUMNS)', () => {
+    const v = v3();
+    for (const run of v.runs) run.graders[0] = { ...run.graders[0], ...judge, decisive: false, calibration: CAL };
+    v.runs[0].graders[0].test_split_sha256 = 'ab12'.repeat(16);
+    v.runs[1].graders[0].test_split_sha256 = 'cd34'.repeat(16);
+    expect(issuesV3(v)).toContainEqual(expect.objectContaining({ code: 'inconsistent', path: '/runs/1/graders/0' }));
+    v.runs[1].graders[0].test_split_sha256 = 'ab12'.repeat(16);
+    expect(issuesV3(v)).toEqual([]);
+  });
   it('refuses a proof that catches more than it planted, a 61-character note, an e-mail author or labeler, an unknown reason', () => {
     expect(issuesV3(withGrader({ proof: { caught: 4, total: 3 } })))
       .toContainEqual(expect.objectContaining({ code: 'inconsistent', path: '/runs/0/graders/0/proof/caught' }));
@@ -591,7 +624,7 @@ describe('tma-local-result/3 is /2 plus the T9-T11 fields; /2 stays unchanged (p
     expect(caseProps).toEqual(s2.properties.case.properties);
     expect(s3.properties.case.required).toEqual(s2.properties.case.required);
     const g3 = { ...s3.$defs.grader.properties };
-    for (const k of ['proof', 'calibration', 'note', 'author', 'reason_code', 'labeler']) delete g3[k];
+    for (const k of ['proof', 'calibration', 'test_split_sha256', 'note', 'author', 'reason_code', 'labeler']) delete g3[k];
     expect(g3).toEqual(s2.$defs.grader.properties);
     expect(s3.$defs.grader.required).toEqual(s2.$defs.grader.required);
   });

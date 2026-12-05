@@ -1,5 +1,5 @@
 // `tma eval judge calibrate` (plan C3 T11, ADR-5): measure a judge against human labels and write its
-// version record judges/<id>/<version>/calibration.json {n_labels, n_test, tp, fn, tn, fp, realigned_at}.
+// version record judges/<id>/<version>/calibration.json {n_labels, n_test, tp, fn, tn, fp, realigned_at, test_split_sha256}.
 //
 // Labels: sets/calibration/<judge-id>/{train,dev,test}.jsonl. A line is either {"id": "...", "label": true|false}
 // or a dfl-evals tma-calibration-label/1 row (C6-T4: "label": "pass"|"fail", "run_id", "strength", optional
@@ -17,7 +17,8 @@
 // Fail closed: a private case set (the default) refuses a judge model outside the A11 Q1 = B list
 // (privateTextJudgeModelAllowed) and a route outside PRIVATE_TEXT_ROUTES; --public-set lifts that. A judge
 // answer with infra_ok = false means the judge did not measure: no calibration.json is written.
-// calibration.json holds counts only: no prompt, rubric or item text.
+// calibration.json holds counts and one digest (the sha256 of the test split file): no prompt, rubric or item text.
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { CliError } from '../env.js';
@@ -109,10 +110,11 @@ export function judgeInstruction(prompt: string | null, rubric: string): string 
   return prompt.includes('{{rubric}}') ? prompt.split('{{rubric}}').join(rubric.trim()) : `${prompt.trimEnd()}\n\n${rubric.trim()}`;
 }
 
-async function readSplit(dir: string, split: Split): Promise<LabelRow[] | null> {
+/** One labels file: its rows and the sha256 of its bytes (the digest that names the split on the grader version). */
+async function readSplit(dir: string, split: Split): Promise<{ rows: LabelRow[]; sha256: string } | null> {
   const file = join(dir, `${split}.jsonl`);
-  const text = await readFile(file, 'utf-8').catch(() => null);
-  return text === null ? null : parseLabels(text, file);
+  const bytes = await readFile(file).catch(() => null);
+  return bytes === null ? null : { rows: parseLabels(bytes.toString('utf-8'), file), sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /** Refuse a private-text judge whose model is off the list or whose route is not an A11 route. */
@@ -156,9 +158,11 @@ export async function calibrateJudge(input: {
   const labelsDir = resolve(input.labelsDir ?? join(repo, 'sets', 'calibration', input.judgeId));
   const judgesDir = resolve(input.judgesDir ?? join(repo, 'judges'));
   const splits = new Map<Split, LabelRow[]>();
+  let testSplitSha256: string | null = null;
   for (const s of SPLITS) {
-    const rows = await readSplit(labelsDir, s);
-    if (rows) splits.set(s, rows);
+    const read = await readSplit(labelsDir, s);
+    if (read) splits.set(s, read.rows);
+    if (read && s === 'test') testSplitSha256 = read.sha256;
   }
   const test = splits.get('test');
   if (!test || test.length === 0) throw new CliError(`no test split: ${join(labelsDir, 'test.jsonl')} is missing or empty`);
@@ -211,8 +215,10 @@ export async function calibrateJudge(input: {
   }
   const counts = { n_labels: [...splits.values()].reduce((s, rows) => s + rows.length, 0), n_test: items.length, tp, fn, tn, fp };
   // The gate reads the test split only: a dev measurement never writes the record.
-  if (split === 'dev') return { measured, calibration: null, file: null, verdictsFile, gate: calibrationGate(counts) };
-  const calibration: Required<Calibration> = { ...counts, realigned_at: (input.now ?? (() => new Date()))().toISOString() };
+  if (split === 'dev') return { measured, calibration: null, file: null, verdictsFile, gate: calibrationGate(counts, { checkFloor: false }) };
+  // test_split_sha256 is the digest of the test split FILE as measured. It is a grader-version field of the upload
+  // (tma-local-result/3), not a key of `calibration`: the API stores it in its own column next to tpr and tnr.
+  const calibration: Required<Calibration> = { ...counts, realigned_at: (input.now ?? (() => new Date()))().toISOString(), test_split_sha256: testSplitSha256! };
   const dir = join(judgesDir, input.judgeId, input.version);
   await mkdir(dir, { recursive: true });
   const file = join(dir, 'calibration.json');

@@ -110,7 +110,7 @@ const JUDGE_CALIBRATE_USAGE = `usage: tma eval judge calibrate --judge <id> --ve
                                 [--verdicts-out <file>] [--dry-run]
   Measures the judge against the human labels sets/calibration/<id>/{train,dev,test}.jsonl ({"id","label"} lines or
   dfl-evals tma-calibration-label/1 rows; a weak row in test is refused) and writes
-  judges/<id>/<semver>/calibration.json {n_labels, n_test, tp, fn, tn, fp, realigned_at}.
+  judges/<id>/<semver>/calibration.json {n_labels, n_test, tp, fn, tn, fp, realigned_at, test_split_sha256}.
   The judge answers the test split; the rubric is judges/<id>/<semver>/rubric.md.
   --split dev     answer the dev split instead (hand iteration): prints TPR and TNR, writes NO calibration.json.
   --verdicts-out  one {"run_id","verdict"} line per measured item: the input of dfl-evals calibration_metrics.py
@@ -619,6 +619,7 @@ async function judgeMain(argv: string[], io: Io, deps: EvalCommandDeps): Promise
   }
   const k = r.calibration;
   io.out(`judge calibration: n_labels ${k.n_labels}, n_test ${k.n_test}, tp ${k.tp} fn ${k.fn} tn ${k.tn} fp ${k.fp}`);
+  io.out(`test split sha256: ${k.test_split_sha256}`);
   io.out(r.gate === null ? 'gate: decisive allowed (TPR and TNR >= 0.90)' : `gate: side signal only (${r.gate})`);
   io.out(`written to ${r.file}`);
   return 0;

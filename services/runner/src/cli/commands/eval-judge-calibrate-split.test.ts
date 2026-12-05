@@ -1,6 +1,7 @@
 // Tests of `tma eval judge calibrate` for the C6-T5 calibration run (plan 20261112-tma-c6-judge-calibration):
 // dfl-evals tma-calibration-label/1 rows, the refusal of a weak test row, --split dev (hand iteration, no record)
 // and --verdicts-out (the input of dfl-evals ci/calibration_metrics.py). No model is called: the JudgeFn is a fake.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,6 +89,8 @@ function expected(a: number, b: number) {
 
 const args = (repo: string, extra: string[] = []) => ['judge', 'calibrate', '--repo', repo, '--judge', JUDGE, '--version', '0.1.0', '--model', 'anthropic/claude-sonnet-5.5', ...extra];
 const calFile = (repo: string) => join(repo, 'judges', JUDGE, '0.1.0', 'calibration.json');
+const testFile = (repo: string) => join(repo, 'sets', 'calibration', JUDGE, 'test.jsonl');
+const sha256File = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 describe('the judge reads its prompt.md with the rubric in the slot (C6-T5)', () => {
   it('calibrate sends prompt.md with {{rubric}} filled; without prompt.md it sends the rubric alone', async () => {
@@ -127,9 +130,31 @@ describe('tma eval judge calibrate on dfl-evals label rows (C6-T5)', () => {
     expect(j.seen).toHaveLength(60);
     expect(j.seen[0]).toBe(runId(41));
     const c = JSON.parse(readFileSync(calFile(repo), 'utf-8'));
-    expect(Object.keys(c)).toEqual(['n_labels', 'n_test', 'tp', 'fn', 'tn', 'fp', 'realigned_at']);
-    expect(c).toEqual({ n_labels: 100, n_test: 60, ...expected(41, 100), realigned_at: '2026-11-17T05:00:00.000Z' });
+    expect(Object.keys(c)).toEqual(['n_labels', 'n_test', 'tp', 'fn', 'tn', 'fp', 'realigned_at', 'test_split_sha256']);
+    expect(c).toEqual({ n_labels: 100, n_test: 60, ...expected(41, 100), realigned_at: '2026-11-17T05:00:00.000Z', test_split_sha256: sha256File(testFile(repo)) });
     expect(io.outText()).toMatch(/judge calibration \(test split\): n 60, /);
+  });
+
+  it('calibration.json carries the sha256 of the test split file: the same file gives the same digest, a changed file another (C6-GV-COLUMNS)', async () => {
+    const repo = evalRepo();
+    const digestOf = async () => {
+      const io = captureIo();
+      expect(await makeEvalCommand({ judgeFn: fakeJudge().fn }).main(args(repo), io), io.errText()).toBe(0);
+      const digest = JSON.parse(readFileSync(calFile(repo), 'utf-8')).test_split_sha256;
+      expect(io.outText()).toContain(`test split sha256: ${digest}`);
+      return digest as string;
+    };
+    const first = await digestOf();
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toBe(sha256File(testFile(repo)));
+    expect(await digestOf()).toBe(first);
+    // One label flipped in the test split: the file is another file, so the digest is another digest.
+    const lines = readFileSync(testFile(repo), 'utf-8').trimEnd().split('\n');
+    lines[0] = row(41, { label: truth(41) ? 'fail' : 'pass' });
+    writeFileSync(testFile(repo), `${lines.join('\n')}\n`);
+    const changed = await digestOf();
+    expect(changed).not.toBe(first);
+    expect(changed).toBe(sha256File(testFile(repo)));
   });
 
   it('--verdicts-out writes one {run_id, verdict} line per measured item, in split order', async () => {

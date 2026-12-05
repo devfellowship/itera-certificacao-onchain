@@ -124,7 +124,8 @@ The kit sends `/3` only when a body needs one of them.
 |---|---|---|
 | `case.task_summary` | case | `{before, expected}`, 280 characters each. No `outcome` key. |
 | `proof` | grader | `{caught, total}`: the planted bugs that the grader caught. |
-| `calibration` | grader | `{n_labels, n_test, tp, fn, tn, fp, realigned_at}`: counts and one date. |
+| `calibration` | grader | `{n_labels, n_test, tp, fn, tn, fp, realigned_at}`: counts and one date. A judge only. The API stores the counts and derives `tpr = tp / (tp + fn)` and `tnr = tn / (tn + fp)` from them, cut to 4 decimals. |
+| `test_split_sha256` | grader | The sha256 of the test split file that the calibration was measured on (64 lowercase hex). A judge only. |
 | `note` | grader | A version note. At most 60 characters. |
 | `author` | grader | The key of the grader author. Never an e-mail address. |
 | `labeler` | grader | The key of the person who wrote a human label. |

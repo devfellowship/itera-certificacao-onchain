@@ -2,7 +2,8 @@
 //
 // One judge = one failure mode = a binary result. The kit, not policy text, decides whether a judge may
 // be decisive: a case entry with `decisive: true` counts only when the judge version record
-// `<judgesDir>/<id>/<version>/calibration.json` shows TPR >= 0.90 AND TNR >= 0.90 on its test split.
+// `<judgesDir>/<id>/<version>/calibration.json` shows TPR >= 0.90 AND TNR >= 0.90 on its test split, and that
+// split holds at least 30 pass labels and 30 fail labels (JUDGE_MIN_LABELS_PER_CLASS: a pilot is never decisive).
 // Else the result is a side signal (decisive = false) and `reason` says why.
 // The model call sits behind an injectable JudgeFn. The default JudgeFn answers infra_ok = false
 // (judge_runner_not_configured). A model runner (off by default, with a call cap) is in judge-runner.ts;
@@ -15,6 +16,12 @@ import { PRIVATE_TEXT_ROUTES, privateTextRouteAllowed, routeLabel } from './priv
 import { catalogModelId } from './upload.js';
 
 export const JUDGE_MIN_RATE = 0.9;
+/**
+ * The label floor of a decisive judge (plan C6, ADR-1, Verification row 6): its test split holds at least this many
+ * pass labels and this many fail labels. Below it the rates mean little (3 + 3 labels at 1.0 / 1.0 is a pilot), so the
+ * judge stays a side signal. The same floor is SPLIT_FLOOR of the S11 screen and `calibration_split.py --check-floor 30`.
+ */
+export const JUDGE_MIN_LABELS_PER_CLASS = 30;
 
 /**
  * The route of the default judge provider (alien01, the owner's node). A JudgeFn that sends text anywhere else must say
@@ -73,10 +80,15 @@ export interface Calibration {
   tn: number;
   fp: number;
   realigned_at?: string;
+  /** sha256 of the test split file that was measured (a grader-version field of the upload; 64 lowercase hex). */
+  test_split_sha256?: string;
 }
 
-/** Why a calibration record does not allow a decisive judge, or null when it does. */
-export function calibrationGate(c: unknown): string | null {
+/**
+ * Why a calibration record does not allow a decisive judge, or null when it does. The label floor applies to a TEST
+ * record; a dev measurement (the hand iteration of C6 ADR-5) passes `{ checkFloor: false }` and is judged on its rates only.
+ */
+export function calibrationGate(c: unknown, opts: { checkFloor?: boolean } = {}): string | null {
   if (typeof c !== 'object' || c === null) return 'judge_not_calibrated: calibration.json is not an object';
   const r = c as Record<string, unknown>;
   const counts = ['n_test', 'tp', 'fn', 'tn', 'fp'].map((k) => r[k]);
@@ -91,6 +103,11 @@ export function calibrationGate(c: unknown): string | null {
   const why: string[] = [];
   if (tpr < JUDGE_MIN_RATE) why.push(`TPR ${tpr.toFixed(2)} < ${JUDGE_MIN_RATE.toFixed(2)}`);
   if (tnr < JUDGE_MIN_RATE) why.push(`TNR ${tnr.toFixed(2)} < ${JUDGE_MIN_RATE.toFixed(2)}`);
+  // The label floor comes after the rate checks, so a record that fails both reports the rates first.
+  if (opts.checkFloor !== false) {
+    if (tp + fn < JUDGE_MIN_LABELS_PER_CLASS) why.push(`test pass labels ${tp + fn} < ${JUDGE_MIN_LABELS_PER_CLASS}`);
+    if (tn + fp < JUDGE_MIN_LABELS_PER_CLASS) why.push(`test fail labels ${tn + fp} < ${JUDGE_MIN_LABELS_PER_CLASS}`);
+  }
   return why.length ? `judge_not_calibrated: ${why.join(', ')}` : null;
 }
 

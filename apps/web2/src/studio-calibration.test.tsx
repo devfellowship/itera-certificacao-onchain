@@ -200,6 +200,18 @@ describe('S11 /studio/calibration', () => {
     expect(text(c, 'cal-split')).toContain('needs at least 30 pass and 30 fail')
   })
 
+  it('draws the TPR and TNR bars and the decisive badge from the columns that the upload writes (C6-GV-COLUMNS)', async () => {
+    // The upload derives tpr and tnr from the counts (28 / 30 and 30 / 33), cut to 4 decimals, and stores the split digest.
+    const written = detail(J1_V2, { tpr: 0.9333, tnr: 0.909, testSplitSha256: SHA, calibration: { nLabels: 90, nTest: 63, tp: 28, fn: 2, tn: 30, fp: 3, realignedAt: '2026-12-05' } })
+    const c = mountAt('/studio/calibration', { details: [D_V1, written] })
+    await waitFor(() => !!c.querySelector('[data-testid="cal-verdict"]'), 'verdict')
+    expect(text(c, 'cal-tpr-value')).toBe('93.3%')
+    expect(text(c, 'cal-tnr-value')).toBe('90.9%')
+    expect(text(c, 'cal-verdict')).toBe('decisive: passes the bar')
+    expect(text(c, 'cal-split')).toContain('63 labels (30 pass, 33 fail)')
+    expect(text(c, 'cal-split-digest')).toBe(SHA.slice(0, 12))
+  })
+
   it('shows an empty card per judge when no judge version exists', async () => {
     const c = mountAt('/studio/calibration', { list: [200, { graderVersions: [OTHER, L1, L2] }] })
     await waitFor(() => c.querySelectorAll('[data-testid="calibration-judge"]').length === 2, 'two judge rows')

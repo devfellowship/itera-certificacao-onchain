@@ -327,7 +327,7 @@ describe("POST /self-declared-results with tma-local-result/2", () => {
       { id: "hidden-tests", semver: "2.0.0", code_sha256: H("f"), kind: "code", pass: true, score: 100, weight: 1, hard_gate: true, decisive: true,
         proof: { caught: 3, total: 3 }, note: "Catches the dup webhook", author: "claude-main", reason_code: "partial", labeler: "tainan" },
       { id: "judge-ci-claim", semver: "1.0.0", code_sha256: H("e"), kind: "judge", pass: true, score: null, weight: 0, hard_gate: false, decisive: false,
-        calibration: { n_labels: 120, n_test: 86, tp: 40, fn: 3, tn: 39, fp: 4, realigned_at: "2026-11-12" } },
+        calibration: { n_labels: 120, n_test: 86, tp: 40, fn: 3, tn: 39, fp: 4, realigned_at: "2026-11-12" }, test_split_sha256: H("9") },
     ];
     const steps2 = [{ ...step(1), step_kind: "read", started_ms: 0, turn_origin: "human" }, { ...step(2), step_kind: "test", started_ms: 1500, turn_origin: "agent" }];
     const b = v3body({
@@ -369,6 +369,12 @@ describe("POST /self-declared-results with tma-local-result/2", () => {
       calibration: { n_labels: 120, n_test: 86, tp: 41, fn: 3, tn: 39, fp: 4, realigned_at: null } };
     expect(await call("POST", "/self-declared-results", { token: dfl(ALICE), body: v3body({ runs: [v2Run(1, 100, { graders: [judge] }), v2Run(2, 80)] }) }))
       .toMatchObject({ status: 400, json: { error: "inconsistent", path: "/runs/0/graders/0/calibration/n_test" } });
+    // C6-GV-COLUMNS: the test split digest belongs to a judge, like calibration: on a code grader it is 400 inconsistent.
+    const codeDigest = { id: "hidden-tests", semver: "2.0.0", code_sha256: H("f"), kind: "code", pass: true, score: 100, weight: 1, hard_gate: true, decisive: true, test_split_sha256: H("9") };
+    expect(await call("POST", "/self-declared-results", { token: dfl(ALICE), body: v3body({ runs: [v2Run(1, 100, { graders: [codeDigest] }), v2Run(2, 80)] }) }))
+      .toMatchObject({ status: 400, json: { error: "inconsistent", path: "/runs/0/graders/0/test_split_sha256" } });
+    expect(await call("POST", "/self-declared-results", { token: dfl(ALICE), body: v3body({ runs: [v2Run(1, 100, { graders: [{ ...judge, calibration: { ...judge.calibration, tp: 40, fn: 3, n_test: 86 }, test_split_sha256: "NOT-HEX" }] }), v2Run(2, 80)] }) }))
+      .toMatchObject({ status: 400, json: { path: "/runs/0/graders/0/test_split_sha256" } });
     const badStep = v3body({ runs: [v2Run(1, 100, { trajectory: { format: "tma-trajectory/2", steps: [{ ...step(1), step_kind: "browse", started_ms: -1, turn_origin: "agent" }] } }), v2Run(2, 80)] });
     const r = await call("POST", "/self-declared-results", { token: dfl(ALICE), body: badStep });
     expect(r.status).toBe(400);

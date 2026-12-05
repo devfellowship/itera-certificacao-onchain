@@ -11,14 +11,21 @@
  * code and the labeler are on the grader result row; a tma-trajectory/2 step writes step_kind, started_ms and
  * turn_origin, and a tma-trajectory/1 step leaves them null; the reader returns every new field; a /2 body and the same
  * body as /3 are one evaluation with the same run rows (the format is not part of the key).
+ * C6-GV-COLUMNS: a judge upload with calibration counts and a test split digest also writes tpr, tnr and test_split_sha256
+ * on its grader_versions row (the columns that S11 reads); GET /grader-versions/:id returns them; another value for the
+ * same version is 409 grader_conflict; a judge-only field on a code grader is refused by the contract.
  */
 import { randomUUID } from "node:crypto";
+import express from "express";
+import type { AddressInfo } from "node:net";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LocalResultV2, LocalResultV3 } from "@itera/contracts";
 import { validateLocalResultV2, validateLocalResultV3 } from "@itera/contracts";
+import { issueSessionToken } from "../auth/session.js";
 import { resetSchemaFeatures } from "../domain/schema-features.js";
 import { PgEvalResultsReader } from "./eval-results.js";
+import { createGraderVersionsRouter, PgGraderVersionsReader } from "./grader-versions.js";
 import { PgSelfDeclaredStore } from "./store.pg.js";
 import { SelfDeclaredError } from "./store.js";
 
@@ -218,6 +225,79 @@ describe.skipIf(!URL_)("tma-local-result/3 with the 0024 fields on Postgres", ()
     await store.importResultV2(ALICE, v3({ caught: 4, total: 5 }), opts);
     const filled = (await pool.query(`select proof_caught, proof_total from public.grader_versions where grader_id = $1 and semver = '2.2.0'`, [CODE_GRADER])).rows[0];
     expect(filled).toEqual({ proof_caught: 4, proof_total: 5 });
+  });
+
+  describe("C6-GV-COLUMNS: tpr, tnr and test_split_sha256 of a judge version", () => {
+    const JUDGE2 = `${tag}-judge2`;
+    const DIGEST = H("9");
+    // A judge version as the upload names it: counts and the digest of the test split file.
+    const j = (over: Record<string, unknown> = {}) => judge({ id: JUDGE2, code_sha256: H("8"), test_split_sha256: DIGEST, ...over });
+    const upload = (caseKey: string, g: Record<string, unknown>) => store.importResultV2(ALICE, v2({ case: kase(`${tag}-${caseKey}`, undefined), runs: [run(1, { graders: [g] })] }), opts);
+    const columns = async (semver: string) =>
+      (await pool.query(`select id, tpr, tnr, test_split_sha256, calibration from public.grader_versions where grader_id = $1 and semver = $2`, [JUDGE2, semver])).rows[0];
+
+    it("writes tpr = tp/(tp+fn), tnr = tn/(tn+fp) and the digest; GET /grader-versions/:id returns them", async () => {
+      await upload("gv1", j());
+      const row = await columns("1.0.0");
+      // CAL: tp 40, fn 3, tn 39, fp 4 -> 40/43 = 0.93023, 39/43 = 0.90698, cut to the 4 decimals of numeric(5,4).
+      expect(row).toMatchObject({ tpr: "0.9302", tnr: "0.9069", test_split_sha256: DIGEST, calibration: CAL });
+      expect(Number(row.tpr)).toBeCloseTo(40 / 43, 3);
+      expect(Number(row.tnr)).toBeCloseTo(39 / 43, 3);
+      expect(row.test_split_sha256).toMatch(/^[0-9a-f]{64}$/);
+      // The real route over the real reader: the three values are not null.
+      process.env.ITERA_SESSION_SECRET ??= "test-session-secret";
+      const app = express();
+      app.use(createGraderVersionsRouter(new PgGraderVersionsReader(() => pool), { tenant: opts.tenant }));
+      const server = app.listen(0);
+      await new Promise<void>((r) => server.once("listening", r));
+      try {
+        const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/grader-versions/${row.id}`, {
+          headers: { authorization: `Bearer ${issueSessionToken(ALICE, Date.now(), "dfl").token}` },
+        });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ id: row.id, kind: "judge", tpr: 0.9302, tnr: 0.9069, testSplitSha256: DIGEST, calibration: { tp: 40, fn: 3, tn: 39, fp: 4 } });
+      } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+      }
+    });
+
+    it("the first writer wins: the same values again change nothing, other counts or another digest are 409 grader_conflict", async () => {
+      expect(await upload("gv2-same", j())).toMatchObject({ action: "inserted" });
+      expect(await refused(upload("gv2-counts", j({ calibration: { ...CAL, tp: 41, fn: 2 } })))).toBe("409 grader_conflict");
+      expect(await refused(upload("gv2-digest", j({ test_split_sha256: H("7") })))).toBe("409 grader_conflict");
+      // A refused upload is rolled back, and the stored values stay the first ones.
+      expect(await columns("1.0.0")).toMatchObject({ tpr: "0.9302", tnr: "0.9069", test_split_sha256: DIGEST, calibration: CAL });
+      // A new value is a new semver: its own row, its own rates.
+      await upload("gv2-semver", j({ semver: "1.0.1", calibration: { ...CAL, tp: 41, fn: 2 }, test_split_sha256: H("7") }));
+      expect(await columns("1.0.1")).toMatchObject({ tpr: "0.9534", tnr: "0.9069", test_split_sha256: H("7") });
+      expect(await columns("1.0.0")).toMatchObject({ tpr: "0.9302", test_split_sha256: DIGEST });
+    });
+
+    it("an empty column is filled by a later upload of the same version; an upload with none of them changes nothing", async () => {
+      await upload("gv3-bare", j({ semver: "1.1.0", calibration: null, test_split_sha256: null }));
+      expect(await columns("1.1.0")).toMatchObject({ tpr: null, tnr: null, test_split_sha256: null, calibration: null });
+      await upload("gv3-fill", j({ semver: "1.1.0" }));
+      expect(await columns("1.1.0")).toMatchObject({ tpr: "0.9302", tnr: "0.9069", test_split_sha256: DIGEST, calibration: CAL });
+      await upload("gv3-silent", j({ semver: "1.1.0", calibration: null, test_split_sha256: null }));
+      expect(await columns("1.1.0")).toMatchObject({ tpr: "0.9302", tnr: "0.9069", test_split_sha256: DIGEST });
+    });
+
+    it("a rate with no label behind it is null; the digest alone fills only the digest", async () => {
+      await upload("gv4-nofail", j({ semver: "1.2.0", calibration: { n_labels: 50, n_test: 43, tp: 40, fn: 3, tn: 0, fp: 0, realigned_at: null } }));
+      expect(await columns("1.2.0")).toMatchObject({ tpr: "0.9302", tnr: null });
+      await upload("gv4-digest", j({ semver: "1.3.0", calibration: null }));
+      expect(await columns("1.3.0")).toMatchObject({ tpr: null, tnr: null, test_split_sha256: DIGEST, calibration: null });
+    });
+
+    it("the field on a code grader is refused by the contract before any write (like calibration)", () => {
+      const body = {
+        ...v2(),
+        runs: [run(1, { graders: [code({ test_split_sha256: DIGEST })] })],
+      };
+      const checked = validateLocalResultV3(body);
+      expect(checked.ok).toBe(false);
+      expect(checked.ok ? [] : checked.issues).toContainEqual(expect.objectContaining({ code: "inconsistent", path: "/runs/0/graders/0/test_split_sha256" }));
+    });
   });
 
   it("a /2 body and the same body as /3 are one evaluation with the same runs", async () => {
