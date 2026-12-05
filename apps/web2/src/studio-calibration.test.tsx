@@ -12,7 +12,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { saveSession } from './auth/sessionStorage'
 import { routes } from './routes'
-import { ALLOWED_JUDGE_MODELS, calibrateCommand, intervalText, modelAllowed, passesBar, shownModel, splitCheck, versionsOf, wilson } from './studio/calibration'
+import { ALLOWED_JUDGE_MODELS, calibrateCommand, intervalText, modelAllowed, passesBar, shownModel, splitCheck, uploadCommand, versionsOf, wilson } from './studio/calibration'
 import type { GraderVersionDetail, GraderVersionItem } from './studio/graders'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -134,6 +134,8 @@ describe('calibration helpers', () => {
     expect(versionsOf([item('x', J1, '9.9.9', 'code', '2026-11-16T10:00:00.000Z')], J1)).toEqual([])
     expect(calibrateCommand(J1, '0.2.0', 'anthropic/claude-sonnet-5.5')).toBe(`tma eval judge calibrate --judge ${J1} --version 0.2.0 --model anthropic/claude-sonnet-5.5`)
     expect(calibrateCommand(J1, '0.2.0', 'openai/gpt-5-mini')).toContain('<model id>')
+    expect(uploadCommand(J1, '0.2.0', 'anthropic/claude-sonnet-5.5')).toBe(`tma eval judge upload --judge ${J1} --version 0.2.0 --model anthropic/claude-sonnet-5.5 --agent <agent id>`)
+    expect(uploadCommand(J1, '0.2.0', 'openai/gpt-5-mini')).toContain('<model id>')
   })
 })
 
@@ -295,6 +297,10 @@ describe('S11a /studio/calibration/:judgeId', () => {
     act(() => (c.querySelector('[data-testid="judge-tab-definition"]') as HTMLElement).click())
     expect(c.querySelector('[data-testid="judge-command"]')?.getAttribute('data-copy-command')).not.toBeNull()
     expect(text(c, 'copy-command-text')).toBe(`tma eval judge calibrate --judge ${J1} --version 0.2.0 --model anthropic/claude-sonnet-5.5`)
+    expect(c.querySelector('[data-testid="judge-upload-command"]')?.getAttribute('data-copy-command')).not.toBeNull()
+    expect(c.querySelector('[data-testid="judge-upload-command"] [data-testid="copy-command-text"]')?.textContent).toBe(
+      `tma eval judge upload --judge ${J1} --version 0.2.0 --model anthropic/claude-sonnet-5.5 --agent <agent id>`,
+    )
     expect(c.textContent).not.toMatch(FORBIDDEN)
     for (const el of c.querySelectorAll('button, a')) expect(el.textContent).not.toMatch(FORBIDDEN)
     expect(c.querySelectorAll('input, textarea, select, form')).toHaveLength(0)
