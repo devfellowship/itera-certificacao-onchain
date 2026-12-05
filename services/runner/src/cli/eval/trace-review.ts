@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import {
   EMPTY_DIFF_SHA256,
   GRADER_REASON_CODES,
+  GRADER_VERSION_FIELDS,
   LOCAL_RESULT_V2_FORMAT,
   LOCAL_RESULT_V2_MAX_BYTES,
   LOCAL_RESULT_V3_FORMAT,
@@ -287,7 +288,8 @@ export interface RecordedBodyInput {
   itemSha256: string;
   base: AgentVersion;
   session: SessionFacts;
-  trajectory: Trajectory;
+  /** The structural trajectory of the session, or null (a run with no recorded session, such as a judge calibration carrier). */
+  trajectory: Trajectory | null;
   status: FinalStatus;
   score: number;
   manifest: EvidenceManifest | null;
@@ -325,7 +327,11 @@ export function assembleRecordedBody(i: RecordedBodyInput): LocalResultV2Plus {
   const run = { ...row, infra_ok: i.infraOk, graders: i.graders, trajectory: i.trajectory };
   const from = s.firstMs ?? i.fallbackMs;
   const to = Math.max(s.lastMs ?? from, from);
-  const needsV3 = i.summary !== null || i.trajectory.format !== 'tma-trajectory/1' || i.graders.some((g) => 'labeler' in g || 'reason_code' in g);
+  // A grader version field (proof, calibration, test_split_sha256, note, author) is a /3 field too.
+  const needsV3 =
+    i.summary !== null ||
+    (i.trajectory !== null && i.trajectory.format !== 'tma-trajectory/1') ||
+    i.graders.some((g) => 'labeler' in g || 'reason_code' in g || GRADER_VERSION_FIELDS.some((k) => k in g));
   const value = {
     format: needsV3 ? LOCAL_RESULT_V3_FORMAT : LOCAL_RESULT_V2_FORMAT,
     agent_id: i.agentId,

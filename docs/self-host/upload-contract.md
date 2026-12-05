@@ -135,6 +135,11 @@ The kit sends `/3` only when a body needs one of them.
 `tma eval upload --mode trace_review` makes a `/3` body when the label has `labeler` or `reason_code`, when the case has a task summary, or when the trajectory is `tma-trajectory/2`.
 Else it makes a `/2` body.
 
+`tma eval judge upload` sends the `calibration` and `test_split_sha256` of a judge version in a `/3` body.
+The grader needs a run, so the body carries one ungraded run of the case `judge-calibration-<id>-<semver>`.
+That run has no trajectory (`trajectory` is `null`).
+See [`eval-commands.md`](eval-commands.md), "Upload a calibration".
+
 ## The trajectory: `tma-trajectory/1` and `/2`
 
 A trajectory has one step for each tool call.

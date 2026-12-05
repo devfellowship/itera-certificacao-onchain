@@ -300,6 +300,9 @@ export class PgHumanLabelStore implements HumanLabelStore {
            left join public.eval_variants v on v.id = r.variant_id
            left join public.tasks tk on tk.id = c.task_id
           where c.tenant = $1 and c.mode = 'trace_review'
+            -- A run with no recorded step has nothing to review: the carrier run of tma eval judge upload (a judge calibration
+            -- record, C6-JUDGE-UPLOAD) is a trace_review run with no trajectory, and it never enters a queue.
+            and exists (select 1 from public.run_actions a where a.run_id = r.id)
             -- The queue of a judge holds the runs that no person has labeled yet for THIS judge. A workflow label is a
             -- weak signal and does not close the review. Both rubrics apply to every run, so the other judge keeps the run.
             and not exists (
