@@ -1,7 +1,8 @@
 name: web2 e2e (prod)
 
 # Browser e2e of the web2 client against the DEPLOYED site (T13, plan 20261015-testmyagent-web2-client).
-#   login.spec.ts              Login with DFL through the federation handoff (V5)
+#   login.spec.ts              Login with DFL: the federation handoff starts (no credential), then the smoke session
+#                              from the DFL token broker signs in through POST /auth/dfl/exchange (V5)
 #   free-run.spec.ts           one free BYOK run reaches `graded` and shows a score (V6). SKIPPED unless
 #                              E2E_WEB2_HOSTED=true: web2 = ingested only for now (Tainan TG 23889, plan TMA L15),
 #                              the API refuses a hosted start for a Login with DFL session.
@@ -9,7 +10,9 @@ name: web2 e2e (prod)
 #   local-agent.spec.ts        the "New local agent" form, never submitted (L11)
 #   evaluation-review.spec.ts, run-artifacts.spec.ts, task-tabs.spec.ts  read-only checks of existing pages
 #
-# SECURITY: the repo is PUBLIC and this job reads secrets (the DFL smoke user and a capped OpenRouter key).
+# SECURITY: the repo is PUBLIC and this job reads a capped OpenRouter key. The DFL smoke login is NOT a secret here:
+# the job asks the DFL token broker for a 15 minute smoke session by GitHub OIDC (plan
+# 20261117-short-lived-agent-credentials, P4-T2). No password in this repo or in its secrets.
 # So it never runs on `pull_request`. Triggers: push to main (web2 e2e files only), nightly, manual.
 # The nightly and manual runs always use the default branch. Each job step also refuses any other event.
 # Spend: one evaluation per run on the cheapest model, with an OpenRouter key capped at US$5.
@@ -35,6 +38,10 @@ on:
 
 permissions:
   contents: read
+  # The OIDC token for the DFL token broker (audience dfl-agent-token). The broker policy row
+  # `itera-onchain-web2-e2e` (dfl-infra vps/_agent-token-policy.yaml) names this repository, this workflow file and
+  # refs/heads/main, for push, schedule and workflow_dispatch only.
+  id-token: write
 
 concurrency:
   group: web2-e2e
@@ -108,10 +115,17 @@ jobs:
             sleep "$POLL_SECONDS"
           done
 
+      # After the deploy wait on purpose: the session lives 15 minutes and the wait takes up to 15.
+      # The tokens are masked step outputs; no file holds them. Local copy of the dfl-ci action (see its header).
+      - name: Smoke session from the DFL token broker (GitHub OIDC, 15 min, no password)
+        id: smoke
+        uses: ./.github/actions/oidc-smoke-session
+        with:
+          slug: smoke
+
       - name: Run the specs (see the list at the top)
         env:
-          E2E_DFL_EMAIL: ${{ secrets.CLAUDE_SMOKE_USERNAME }}
-          E2E_DFL_PASSWORD: ${{ secrets.CLAUDE_SMOKE_PASSWORD }}
+          E2E_DFL_ACCESS_TOKEN: ${{ steps.smoke.outputs.access-token }}
           E2E_OPENROUTER_KEY: ${{ secrets.OPENROUTER_E2E_KEY }}
         run: npx playwright test
 

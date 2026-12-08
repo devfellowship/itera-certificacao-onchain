@@ -31,20 +31,79 @@ export async function expectMounted(page: Page): Promise<void> {
   await expect(page.locator('#root > *').first()).toBeVisible()
 }
 
+/** localStorage key of the web2 session (`apps/web2/src/auth/sessionStorage.ts`, SESSION_KEY). */
+const SESSION_KEY = 'tma2.session'
+/** The TMA API that web2 calls (`apps/web2/src/config.ts`, DEFAULT_API_URL). `E2E_API_URL` overrides it. */
+const DEFAULT_API_URL = 'https://itera-agent-credentials-api.devfellowship.com'
+
+interface WebSession {
+  token: string
+  user: { id: string; email: string }
+}
+
+/** Env var that `global-setup.ts` fills with the exchanged session (JSON), so every worker reuses ONE exchange. */
+export const SESSION_ENV = 'E2E_WEB2_SESSION'
+
 /**
- * Login with DFL through the real federation handoff:
- * web2 login button -> learn.devfellowship.com/login (e-mail + password) -> /auth/federate -> /auth/dfl/callback -> web2.
- * The control is the signed-in e-mail in the nav, which exists only after `POST /auth/dfl/exchange` succeeded.
+ * Exchange the 15 minute DFL access token (`E2E_DFL_ACCESS_TOKEN`, issued by the DFL token broker through GitHub OIDC,
+ * see `.github/workflows/web2-e2e.yml`) for a web2 session: `POST {API}/auth/dfl/exchange {dflToken}` ->
+ * `{sessionToken, user}`, the same call that the web2 callback page makes. No password anywhere.
+ * The error names the HTTP status only, never a token.
+ */
+export async function exchangeSession(): Promise<WebSession> {
+  const dflToken = requireEnv('E2E_DFL_ACCESS_TOKEN')
+  const apiUrl = (process.env.E2E_API_URL || DEFAULT_API_URL).replace(/\/+$/, '')
+  let res: Response
+  try {
+    res = await fetch(`${apiUrl}/auth/dfl/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dflToken }),
+    })
+  } catch {
+    throw new Error('POST /auth/dfl/exchange: network error')
+  }
+  if (res.status !== 200) throw new Error(`POST /auth/dfl/exchange answered HTTP ${res.status}`)
+  const body = (await res.json().catch(() => null)) as {
+    sessionToken?: unknown
+    user?: { id?: unknown; email?: unknown }
+  } | null
+  if (
+    !body ||
+    typeof body.sessionToken !== 'string' ||
+    !body.sessionToken ||
+    typeof body.user?.id !== 'string' ||
+    typeof body.user.email !== 'string'
+  ) {
+    throw new Error('POST /auth/dfl/exchange answered 200 without a session')
+  }
+  return { token: body.sessionToken, user: { id: body.user.id, email: body.user.email } }
+}
+
+/**
+ * The session for this worker. `global-setup.ts` exchanges once, before any worker starts: the access token lives 15
+ * minutes and Playwright restarts a worker after a failed test, so a per-worker exchange could meet an expired token.
+ * Without the setup (a local run) the first call exchanges.
+ */
+async function webSession(): Promise<WebSession> {
+  const stored = process.env[SESSION_ENV]
+  if (stored) return JSON.parse(stored) as WebSession
+  return exchangeSession()
+}
+
+/**
+ * Sign the smoke user in on web2. The DFL access token goes through `POST /auth/dfl/exchange` in Node (the browser
+ * never sees it, and no URL carries it), and the web2 session is stored where web2 keeps it (`tma2.session`).
+ * The first leg of the federation handoff (the button to the DFL login page) is checked in `login.spec.ts`, with no
+ * credential. The control is the signed-in e-mail in the nav, which web2 shows only for a session it accepted.
  */
 export async function loginWithDfl(page: Page): Promise<string> {
-  const email = requireEnv('E2E_DFL_EMAIL')
-  const password = requireEnv('E2E_DFL_PASSWORD')
+  const session = await webSession()
   await page.goto('/')
   await expectMounted(page)
-  await page.getByTestId('login-dfl').click()
-  await page.locator('#email').fill(email)
-  await page.locator('#password').fill(password)
-  await page.locator('button[type=submit]').click()
+  await page.evaluate(([key, value]) => window.localStorage.setItem(key, value), [SESSION_KEY, JSON.stringify(session)])
+  await page.goto('/')
+  await expectMounted(page)
   await expect(page.getByTestId('nav-user-email')).toBeVisible({ timeout: 60_000 })
-  return email
+  return session.user.email
 }
