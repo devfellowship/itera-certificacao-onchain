@@ -40,7 +40,7 @@ import { IPFS_GATEWAY_URL, runVerification } from "../../apps/web/src/verify.ts"
 // Options
 
 const DEFAULT_API = "https://itera-agent-credentials-api.devfellowship.com";
-const DEFAULT_WEB = "https://itera-agent-credentials.devfellowship.com";
+const DEFAULT_WEB = "https://testmyagent.com";
 const DEFAULT_TREASURY = "5jRHjKwmsTZgVSAaFFKRkXBnvVx82f6yxwUtU8G1BD1d";
 
 const { values: argv } = parseArgs({
