@@ -532,6 +532,8 @@ async function main(): Promise<void> {
     must(j.treasury === TREASURY, `treasury ${j.treasury} is not the new treasury`);
     must(typeof j.transferUrl === "string" && j.transferUrl.startsWith(`solana:${TREASURY}`), `transferUrl does not point at the treasury: ${String(j.transferUrl).slice(0, 80)}`);
     must(j.taskCount === 1 && j.tasks.length === 1, "taskCount");
+    // Named first: the flat fallback price (no model price) also moves baseFeeUsd, and that failure alone hides its cause.
+    must(j.tasks[0].estimateBasis !== "fallback", `the quote used the flat fallback price (baseFeeUsd ${j.baseFeeUsd}): the API read no model price list`);
     must(approx(j.baseFeeUsd, BASE_FEE_USD * j.taskCount), `baseFeeUsd ${j.baseFeeUsd} != ${BASE_FEE_USD} x ${j.taskCount}`);
     must(j.modelCostEstimateUsd >= 0, "modelCostEstimateUsd < 0");
     const perTask = j.tasks[0];

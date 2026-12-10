@@ -1,0 +1,50 @@
+{
+  "_fixture": "Hermetic stand-in for GET https://openrouter.ai/api/v1/models (scripts/e2e/hermetic/stubs.mjs serves it at /api/v1/models). The 5 models are the allow-list of db/migrations/0007_catalog.sql. The prices are FIXTURE values in USD per token (strings, as OpenRouter sends them), not market data: change one only together with the expected numbers of apps/api/src/domain/model-prices.hermetic.test.ts.",
+  "data": [
+    {
+      "id": "anthropic/claude-haiku-4.5",
+      "canonical_slug": "anthropic/claude-4.5-haiku-20251001",
+      "name": "Anthropic: Claude Haiku 4.5",
+      "created": 1760000000,
+      "context_length": 200000,
+      "pricing": { "prompt": "0.000001", "completion": "0.000005" },
+      "supported_parameters": ["tools", "tool_choice", "max_tokens", "temperature"]
+    },
+    {
+      "id": "anthropic/claude-sonnet-4.6",
+      "canonical_slug": "anthropic/claude-4.6-sonnet-20260201",
+      "name": "Anthropic: Claude Sonnet 4.6",
+      "created": 1769900000,
+      "context_length": 200000,
+      "pricing": { "prompt": "0.000003", "completion": "0.000015" },
+      "supported_parameters": ["tools", "tool_choice", "max_tokens", "temperature"]
+    },
+    {
+      "id": "qwen/qwen3-coder",
+      "canonical_slug": "qwen/qwen3-coder-480b-a35b-07-25",
+      "name": "Qwen: Qwen3 Coder 480B A35B",
+      "created": 1753200000,
+      "context_length": 262144,
+      "pricing": { "prompt": "0.00000022", "completion": "0.00000095" },
+      "supported_parameters": ["tools", "tool_choice", "max_tokens", "temperature"]
+    },
+    {
+      "id": "moonshotai/kimi-k2.7-code",
+      "canonical_slug": "moonshotai/kimi-k2.7-code",
+      "name": "MoonshotAI: Kimi K2.7 Code",
+      "created": 1775000000,
+      "context_length": 262144,
+      "pricing": { "prompt": "0.0000006", "completion": "0.0000025" },
+      "supported_parameters": ["tools", "tool_choice", "max_tokens", "temperature"]
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "canonical_slug": "deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek: DeepSeek V4.1 Flash",
+      "created": 1778000000,
+      "context_length": 131072,
+      "pricing": { "prompt": "0.00000015", "completion": "0.0000006" },
+      "supported_parameters": ["tools", "tool_choice", "max_tokens", "temperature"]
+    }
+  ]
+}
