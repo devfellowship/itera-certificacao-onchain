@@ -53,7 +53,7 @@ export function evaluationsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): 
     maxTasks: Number(env.ITERA_EVALUATION_MAX_TASKS ?? 9),
     maxQueuedRunsPerUser: positiveIntEnv(env, "TMA_MAX_QUEUED_RUNS_PER_USER", DEFAULT_MAX_QUEUED_RUNS_PER_USER),
     runsPerUserPerDay: positiveIntEnv(env, "TMA_RUNS_PER_USER_PER_DAY", DEFAULT_RUNS_PER_USER_PER_DAY),
-    webBaseUrl: (env.ITERA_PUBLIC_WEB_BASE_URL ?? "https://itera-agent-credentials.devfellowship.com").replace(/\/+$/, ""),
+    webBaseUrl: (env.ITERA_PUBLIC_WEB_BASE_URL ?? "https://testmyagent.com").replace(/\/+$/, ""),
   };
 }
 

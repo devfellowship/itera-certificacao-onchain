@@ -314,6 +314,7 @@ describe("config", () => {
       expect(CORS_ALLOWED_ORIGINS).toContain("https://testmyagent.com");
       expect(CORS_ALLOWED_ORIGINS).not.toContain("https://testmyagent.devfellowship.com");
       expect(CORS_ALLOWED_ORIGINS).not.toContain("https://www.testmyagent.com");
+      expect(CORS_ALLOWED_ORIGINS).not.toContain("https://itera-agent-credentials.devfellowship.com");
     }
   });
 });

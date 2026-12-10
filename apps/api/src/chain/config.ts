@@ -29,7 +29,7 @@ export const PUBLIC_API_BASE_URL = (
 
 /** Public origin of the web app — the proof landing page (`/proof/:hash`) lives under it. */
 export const PUBLIC_WEB_BASE_URL = (
-  process.env.ITERA_PUBLIC_WEB_BASE_URL ?? "https://itera-agent-credentials.devfellowship.com"
+  process.env.ITERA_PUBLIC_WEB_BASE_URL ?? "https://testmyagent.com"
 ).replace(/\/+$/, "");
 
 /** Public IPFS gateway used for links and by apps/web/src/verify.ts check 4. */
