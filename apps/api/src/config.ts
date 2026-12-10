@@ -9,10 +9,12 @@ import { join } from "node:path";
  * env var for a preview deployment or a local dev origin that isn't the Vite default.
  * `https://testmyagent.com` is the web2 domain (Tainan TG 24166, 2026-10-27). The old host
  * `testmyagent.devfellowship.com` was deleted (Tainan TG 24234), so it is not an origin any more.
+ * The web host `itera-agent-credentials.devfellowship.com` was retired on 2026-12-02 (plan
+ * 20261202-fleet-infra-compaction, ADR-2), so it is not an origin either.
  */
 export const CORS_ALLOWED_ORIGINS = (
   process.env.ITERA_API_CORS_ORIGINS ??
-  "https://itera-agent-credentials.devfellowship.com,https://testmyagent.com,http://localhost:5173"
+  "https://testmyagent.com,http://localhost:5173"
 )
   .split(",")
   .map((origin) => origin.trim())

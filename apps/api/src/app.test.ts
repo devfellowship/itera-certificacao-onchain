@@ -74,11 +74,16 @@ describe("api routes", () => {
 
   it("allows a known origin and sets the CORS header", async () => {
     const res = await fetch(`${baseUrl}/`, {
+      headers: { Origin: "https://testmyagent.com" },
+    });
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://testmyagent.com");
+  });
+
+  it("does not allow the retired web host (2026-12-02) by default", async () => {
+    const res = await fetch(`${baseUrl}/`, {
       headers: { Origin: "https://itera-agent-credentials.devfellowship.com" },
     });
-    expect(res.headers.get("access-control-allow-origin")).toBe(
-      "https://itera-agent-credentials.devfellowship.com",
-    );
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
   });
 
   it("does not echo back an unknown origin", async () => {

@@ -87,7 +87,7 @@ export interface OgImageInput {
   score: number | null;
   /** "Verified onchain" or "Pending onchain" */
   status: string;
-  /** "itera-agent-credentials.devfellowship.com/e/<slug>" */
+  /** "testmyagent.com/e/<slug>" */
   url: string;
   /** Short proof hash line, e.g. "3dbc87b7…e178100b". */
   hash: string;
