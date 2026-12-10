@@ -11,8 +11,11 @@ user authorization on install (the OAuth `code` proves that the caller can see t
 
 1. Open `create-app.html` (hosted copy: see the PR) and click **Create the App on GitHub**, then
    **Create GitHub App** on the GitHub page.
-2. GitHub redirects to `https://itera-agent-credentials.devfellowship.com/connect/github/app-created?code=...`.
-   Copy that full URL (the page itself can 404). The code expires in 1 hour and works once.
+2. GitHub redirects to the `redirect_url` of `manifest.json`: `<web base URL>/connect/github/app-created?code=...`.
+   Copy that full URL (the page itself can 404 or fail to load). The web host that the committed
+   `manifest.json` and `create-app.html` name was retired on 2026-12-02: set `redirect_url`,
+   `callback_urls` and `setup_url` in both files to your own web host before you create the App.
+   The code expires in 1 hour and works once.
 3. Convert and store (an operator with a secret-store token that can write, never printed):
    `INFISICAL_TOKEN=... INFISICAL_API_URL=<your-infisical> INFISICAL_PROJECT_ID=<project-id> INFISICAL_SECRET_PATH=<path> scripts/github-app/convert-manifest-code.sh '<url or code>'`
    It stores `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
