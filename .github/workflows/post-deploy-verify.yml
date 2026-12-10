@@ -1,13 +1,17 @@
 name: post-deploy verify
 
-# Render check of both deployed clients plus the API /health (T12, plan
+# Render check of the deployed web2 client (testmyagent.com) plus the API /health (T12, plan
 # 20261015-testmyagent-web2-client). It runs by hand (workflow_dispatch) and every 6 hours.
 # It does NOT run on pull requests: it tests what is deployed, not the code of a commit.
 #
-# For each client it runs the three assertions of scripts/e2e/verify-render.mjs:
+# It runs the three assertions of scripts/e2e/verify-render.mjs on the client:
 #   1. the root element is non-empty   2. zero pageerror events   3. a positive-data control.
-# web2 reports `skip` when its host name does not resolve (NXDOMAIN, deploy not done yet).
-# Every other error fails the job.
+# Every error fails the job, a host name that does not resolve (NXDOMAIN) too: web2 is deployed.
+#
+# The web3 client (apps/web, itera-agent-credentials.devfellowship.com) is NOT checked here. It was
+# retired on 2026-12-02 (dfl-infra retired/2026-12-02-itera-agent-credentials-vps, ADR-2: the
+# hackathon is over) and its DNS record is deleted. This workflow was red on that host name from
+# 2026-12-03 00:58Z (net::ERR_NAME_NOT_RESOLVED) until the check was removed.
 
 on:
   workflow_dispatch:
@@ -27,7 +31,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  WEB3_URL: https://itera-agent-credentials.devfellowship.com
   WEB2_URL: https://testmyagent.com
   API_URL: ${{ inputs.api_url || 'https://itera-agent-credentials-api.devfellowship.com' }}
 
@@ -64,22 +67,8 @@ jobs:
           fi
           echo "- API /health: HTTP 200 \`$(cat health.json)\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Render check, web3 (apps/web)
-        if: always()
-        run: |
-          node scripts/e2e/verify-render.mjs --url "$WEB3_URL" --min-count '[data-testid=landing-page]=1'
-          echo "- web3 \`$WEB3_URL\`: render check passed (root non-empty, zero pageerror, landing-page present)" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Render check, web2 (apps/web2)
         if: always()
         run: |
-          set +e
-          node scripts/e2e/verify-render.mjs --url "$WEB2_URL" --min-count '[data-testid=login-dfl]=1' --skip-on-nxdomain
-          rc=$?
-          if [ "$rc" = "10" ]; then
-            echo "::warning title=web2 skipped::$WEB2_URL does not resolve (NXDOMAIN). The web2 deploy may not exist yet."
-            echo "- web2 \`$WEB2_URL\`: **skip** (host name does not resolve, NXDOMAIN)" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "$rc" != "0" ]; then exit "$rc"; fi
+          node scripts/e2e/verify-render.mjs --url "$WEB2_URL" --min-count '[data-testid=login-dfl]=1'
           echo "- web2 \`$WEB2_URL\`: render check passed (root non-empty, zero pageerror, login-dfl present)" >> "$GITHUB_STEP_SUMMARY"

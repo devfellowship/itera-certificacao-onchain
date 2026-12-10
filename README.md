@@ -226,7 +226,7 @@ runner and sends the result to `POST /self-declared-results`.
 `GET /health` answers `{status, db, queued, runnerSeenAt}`. It returns 503 when the database does not answer
 within 2 s. `runnerSeenAt` comes from `runner_heartbeats` (migration 0020, written by the runner every 30 s).
 With `TMA_HEALTH_REQUIRE_RUNNER=true` a heartbeat older than 5 minutes also returns 503. The default is off.
-The workflow `post-deploy-verify` checks `/health` and renders both clients every 6 hours.
+The workflow `post-deploy-verify` checks `/health` and renders the web2 client (testmyagent.com) every 6 hours. The web3 client is retired (2026-12-02) and is not checked.
 
 To run one agent on one task on your machine, see "Step 1: local CLI" in
 [`services/runner/README.md`](services/runner/README.md).
