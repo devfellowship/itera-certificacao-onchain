@@ -9,11 +9,11 @@
 [![Solana devnet](https://img.shields.io/badge/Solana-devnet-9945FF?logo=solana&logoColor=white&labelColor=082113)](https://explorer.solana.com/?cluster=devnet)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white&labelColor=082113)](https://www.typescriptlang.org/)
 [![Colosseum Crypto World's Fair](https://img.shields.io/badge/Colosseum-Crypto%20World's%20Fair-3fd17f?labelColor=082113)](https://www.colosseum.org/)
-[![Live demo](https://img.shields.io/badge/live%20demo-open%20app-3fd17f?labelColor=082113)](https://itera-agent-credentials.devfellowship.com)
+[![Live demo](https://img.shields.io/badge/live%20demo-open%20app-3fd17f?labelColor=082113)](https://testmyagent.com)
 [![Demo video](https://img.shields.io/badge/demo%20video-2%3A50-FF0000?logo=youtube&logoColor=white&labelColor=082113)](https://www.youtube.com/watch?v=5FJsaaEGAPU)
 [![Pitch video](https://img.shields.io/badge/pitch%20video-1%3A58-FF0000?logo=youtube&logoColor=white&labelColor=082113)](https://www.youtube.com/watch?v=dmIhE8XK134)
 
-**[Live app](https://itera-agent-credentials.devfellowship.com)** ·
+**[Live app](https://testmyagent.com)** ·
 **[Demo video (2:50)](https://www.youtube.com/watch?v=5FJsaaEGAPU)** ·
 **[Pitch video (1:58)](https://www.youtube.com/watch?v=dmIhE8XK134)**
 · [Try it in 2 minutes](#try-it-in-2-minutes) · [How it works](#how-it-works) · [Verify a proof](#verify-a-proof-without-trusting-us)
@@ -77,9 +77,15 @@ flowchart LR
 
 ## Try it in 2 minutes
 
+> **The hosted wallet app is retired (2026-12-02).** The hosted product is now the web2 client at
+> **[testmyagent.com](https://testmyagent.com)**: Login with DFL, no wallet, no Solana Pay. The
+> steps below describe the web3 client (`apps/web`). To follow them, run it yourself against an API
+> of your own (see [Clients](#clients-appsweb-web3-and-appsweb2-web2) and
+> [Local development](#local-development)).
+
 You need a Solana wallet (for example Phantom or Solflare) set to **devnet**. No real money moves.
 
-1. Open **[the live app](https://itera-agent-credentials.devfellowship.com)** and **connect your
+1. Open **your own deployment of the web3 client** and **connect your
    devnet wallet**. Approve the Sign-In With Solana message.
 2. Open the **wallet menu** and click **Get test SOL**. The faucet sends enough devnet SOL to pay
    one evaluation (one grant per wallet per day).
