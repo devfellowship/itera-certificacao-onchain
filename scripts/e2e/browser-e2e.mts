@@ -1,7 +1,7 @@
 /**
  * Browser end-to-end script (plan 20261012-itera-testmyagent-ui-refactor, task U25).
  *
- *   npm run e2e:browser -- --base https://itera-agent-credentials.devfellowship.com
+ *   npm run e2e:browser -- --base https://testmyagent.com
  *
  * Drives the deployed web app in a real Chrome (Playwright) with the demo wallet:
  *   landing -> connect (SIWS) -> /agents (ranking, Task Filter modal) -> /agents/new (GitHub connected,
@@ -56,7 +56,7 @@ import { createTestWallet } from "./lib/test-wallet.mts";
 // ------------------------------------------------------------------------------------------------
 // Options
 
-const DEFAULT_WEB = "https://itera-agent-credentials.devfellowship.com";
+const DEFAULT_WEB = "https://testmyagent.com";
 const DEFAULT_API = "https://itera-agent-credentials-api.devfellowship.com";
 const DEFAULT_TREASURY = "5jRHjKwmsTZgVSAaFFKRkXBnvVx82f6yxwUtU8G1BD1d";
 const WALLET_NAME = "TMA Test Wallet";
