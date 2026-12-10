@@ -32,6 +32,7 @@ export const PRIVATE_BUNDLES = [
   'dfl-transcript-mining',
   'dfl-ui-design-audit',
   'loop-acquisition-search-terms',
+  'research-codebase',
 ] as const;
 
 export const isCatalogSlug = (s: string): boolean => (CATALOG_SLUGS as readonly string[]).includes(s);
