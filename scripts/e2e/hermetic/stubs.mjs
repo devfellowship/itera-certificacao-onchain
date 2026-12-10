@@ -1,5 +1,7 @@
 // Hermetic web3 e2e guard (T14): ONE local HTTP server that stands in for every paid or keyed
 // third party of the hackathon flow, so the guard needs no model key, no Pinata JWT and no price API.
+// The API reads no public price list either: the OpenRouter model list (list prices of the quote and
+// the estimate) comes from this server too, so a slow or blocked internet cannot change a price.
 //
 //   node scripts/e2e/hermetic/stubs.mjs --port 18080 --patch benchmarks/tsk_webhook_dup/solution/solution.patch
 //
@@ -9,6 +11,9 @@
 //                                      calls the `bash` tool with `git apply` of --patch; every
 //                                      later turn answers text and stops. Streams (SSE) or not, as
 //                                      the request asks. Every answer carries `usage.cost`.
+//   GET  /api/v1/models                OpenRouter public model list (ITERA_OPENROUTER_MODELS_URL): the fixture
+//                                      openrouter-models.json (or --models <file>), the same shape and the
+//                                      same price strings as the real list. Fixture prices, not market data.
 //   GET  /v2/updates/price/latest      Pyth Hermes (ITERA_PYTH_HERMES_URL): SOL/USD, publish_time = now.
 //   GET  /api/v3/simple/price          CoinGecko (ITERA_COINGECKO_URL), the last price fallback.
 //   POST /pinning/pinFileToIPFS        Pinata (ITERA_PINATA_API_URL): keeps the bytes in memory and
@@ -20,6 +25,7 @@
 // reaches it through the Docker bridge (172.17.0.1). Run it only on a throwaway CI runner.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { parseArgs } from 'node:util';
 
@@ -28,6 +34,7 @@ const { values: argv } = parseArgs({
     port: { type: 'string', default: '18080' },
     host: { type: 'string', default: '0.0.0.0' },
     patch: { type: 'string' },
+    models: { type: 'string', default: fileURLToPath(new URL('./openrouter-models.json', import.meta.url)) },
     'sol-usd': { type: 'string', default: '150' },
   },
 });
@@ -37,8 +44,13 @@ if (!argv.patch) {
 }
 const PATCH = readFileSync(argv.patch, 'utf8');
 const SOL_USD = Number(argv['sol-usd']);
+const MODEL_LIST = readFileSync(argv.models, 'utf8');
+if (!Array.isArray(JSON.parse(MODEL_LIST)?.data)) {
+  console.error(`--models ${argv.models}: not an OpenRouter model list (no "data" array)`);
+  process.exit(2);
+}
 const pins = new Map();
-const counters = { model: 0, modelToolCalls: 0, hermes: 0, coingecko: 0, pins: 0, ipfsGets: 0 };
+const counters = { model: 0, modelToolCalls: 0, modelList: 0, hermes: 0, coingecko: 0, pins: 0, ipfsGets: 0 };
 const log = (entry) => console.log(JSON.stringify({ at: new Date().toISOString(), ...entry }));
 
 // ------------------------------------------------------------------------------------------------
@@ -144,6 +156,11 @@ const server = createServer((req, res) => {
     try {
       if (req.method === 'POST' && url.pathname === '/api/v1/chat/completions') {
         return sendModel(req, res, JSON.parse(body.toString('utf8') || '{}'));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/models') {
+        counters.modelList += 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(MODEL_LIST);
       }
       if (req.method === 'GET' && url.pathname === '/v2/updates/price/latest') {
         counters.hermes += 1;

@@ -12,10 +12,12 @@
  *     When the canonical slug changes, the new one becomes is_latest and the old one stays.
  *
  * Runs inside the API process: once shortly after start, then every hour (startModelsSync), and on
- * demand through POST /admin/models/sync.
+ * demand through POST /admin/models/sync. The list URL is `openRouterModelsUrl()` (model-prices.ts):
+ * the public list, or `ITERA_OPENROUTER_MODELS_URL` when set.
  */
 
-export const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
+import { openRouterModelsUrl } from "./model-prices.js";
+
 export const MODELS_SYNC_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface SyncedModel {
@@ -118,7 +120,7 @@ export async function syncModels(
   fetchFn: typeof fetch = fetch,
   now: () => Date = () => new Date(),
 ): Promise<ModelsSyncResult> {
-  const res = await fetchFn(OPENROUTER_MODELS_URL, { signal: AbortSignal.timeout(20_000) });
+  const res = await fetchFn(openRouterModelsUrl(), { signal: AbortSignal.timeout(20_000) });
   if (!res.ok) throw new Error(`OpenRouter /models answered ${res.status}`);
   const models = parseOpenRouterModels(await res.json());
   if (models.length === 0) throw new Error("OpenRouter /models returned no model; refusing to sync");
