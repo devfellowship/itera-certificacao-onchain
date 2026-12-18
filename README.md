@@ -216,6 +216,7 @@ The API reads every secret from an env var and fails loud when one is missing (s
 Login with DFL (web2) reads `DFL_SUPABASE_URL` (default: the DFL project), `DFL_SUPABASE_ANON_KEY`
 (the public anon key; without it only `POST /auth/dfl/exchange` answers 503) and `TMA_MIN_IAM_LEVEL`
 (default 0; above 0 it gates the login AND every later request: a `dfl` session below the level gets `403 iam_level_too_low`; a session whose login stored no level, for example one minted before the gate, gets `401 iam_level_unknown`, so the web client signs in again and the new login stores the level).
+The DFL tenant issuer read path (plan `20261204-company-factory-tenants-sources-actions`, A5.4 part 2, A8.2) reads `TMA_TENANT_ISSUER` (default `https://id.devfellowship.com/t/testmyagent`; `off` disables the path) and `TMA_ISSUER_AUDIENCE` (default `https://itera-agent-credentials-api.devfellowship.com`); its public keys are fetched from `<issuer>/.well-known/jwks.json`. Both are public values, no secret. A valid issuer session is accepted on reads only (`GET`/`HEAD`; a write gets `403 issuer_session_read_only`) and is minted in memory into a TMA session of at most 15 minutes; `POST /auth/dfl/exchange` and the web3 path are unchanged.
 The free path (DFL principals) has abuse controls: `TMA_RUNS_PER_USER_PER_DAY` (default 10 runs in
 24 h, `429 quota_exceeded`), `TMA_MAX_QUEUED_RUNS_PER_USER` (default 3, `429 too_many_queued`), and the
 `users.disabled` kill switch (`403 account_disabled` on every write route). SIWS wallets are not affected.

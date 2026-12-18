@@ -1,13 +1,14 @@
 import cors from "cors";
 import express, { type Express } from "express";
-import { CORS_ALLOWED_ORIGINS, TRUST_PROXY_HOPS, dflAuthConfigFromEnv } from "./config.js";
+import { CORS_ALLOWED_ORIGINS, TRUST_PROXY_HOPS, dflAuthConfigFromEnv, issuerSessionConfigFromEnv, type IssuerSessionConfig } from "./config.js";
 import { createHealthHandler, type HealthDeps } from "./http/health.js";
 import { createVersionHandler } from "./http/version.js";
 import { createRateLimiters } from "./http/rate-limit.js";
 import { createAuthRouter } from "./http/auth.js";
 import { createAccountGuard } from "./auth/account-guard.js";
 import { createIamLevelGuard } from "./auth/iam-level-guard.js";
-import type { DflAuthDeps } from "./auth/adapters/dfl.js";
+import { createIssuerSessionGuard } from "./auth/issuer-session.js";
+import type { DflAuthDeps, FetchLike } from "./auth/adapters/dfl.js";
 import { createCredentialsRouter } from "./http/credentials-router.js";
 import { createEvaluationRequestsRouter } from "./http/evaluation-requests-router.js";
 import { createLegacyGoneRouter, RETIRED_ROUTES } from "./http/legacy-gone-router.js";
@@ -222,6 +223,8 @@ export interface AppOptions {
   /** T5 Login with DFL (needs 0018_users_principal.sql). Without a users store the exchange answers
    * 503 dfl_auth_not_configured; the SIWS routes do not depend on it. */
   dflAuth?: DflAuthDeps;
+  /** A5.4 part 2, A8.2: optional injection (tests) for the DFL tenant issuer session guard. */
+  issuerSession?: { config?: () => IssuerSessionConfig; fetch?: FetchLike; now?: () => number };
   /** T8: POST /models/access (the BYOK OpenRouter key check). Always mounted; a test injects fetch. */
   modelsAccess?: ModelsAccessRouterDeps;
   /** T12: DB ping + queue depth + runner heartbeat on GET /health. Absent → the minimal `{status:"ok"}`. */
@@ -293,6 +296,15 @@ export function createApp(repo: Repository, options: AppOptions = {}): Express {
     cors({
       origin: CORS_ALLOWED_ORIGINS,
       allowedHeaders: ["Content-Type", "Authorization"],
+    }),
+  );
+  // Plan 20261204-company-factory-tenants-sources-actions, A5.4 part 2, A8.2: DFL tenant issuer sessions on reads, minted into a <=15 min TMA session before rate limits.
+  app.use(
+    createIssuerSessionGuard({
+      config: options.issuerSession?.config ?? (() => issuerSessionConfigFromEnv()),
+      users: options.dflAuth?.users,
+      fetch: options.issuerSession?.fetch,
+      now: options.issuerSession?.now,
     }),
   );
   app.use(createRateLimiters());

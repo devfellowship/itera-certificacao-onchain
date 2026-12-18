@@ -39,9 +39,10 @@ export function issueSessionToken(
   amr: PrincipalKind = "siws",
   sid?: string,
   act?: ActorType,
+  ttlSeconds: number = SESSION_TTL_SECONDS,
 ): { token: string; expiresAt: string } {
   const iat = Math.floor(nowMs / 1000);
-  const exp = iat + SESSION_TTL_SECONDS;
+  const exp = iat + ttlSeconds;
   const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const claims: Record<string, unknown> = { sub: subject, amr };
   if (sid) claims.sid = sid;

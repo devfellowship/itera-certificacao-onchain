@@ -84,6 +84,36 @@ export function dflAuthConfigFromEnv(env: NodeJS.ProcessEnv = process.env): DflA
 }
 
 /**
+ * DFL tenant issuer sessions (plan 20261204-company-factory-tenants-sources-actions, A5.4 part 2,
+ * A8.2). The DFL OS reads a company's API as the person it is acting for with a short ES256 JWT
+ * signed by the tenant's keys service. Read per request so the API boots without the env vars and
+ * an operator can switch the path off without a deploy:
+ * - `TMA_TENANT_ISSUER`: the issuer (`iss`) URL, default `https://id.devfellowship.com/t/testmyagent`;
+ *   the value `off` disables the issuer session path (`issuer: null`). Trailing slashes removed.
+ * - `TMA_ISSUER_AUDIENCE`: the expected `aud` of issuer sessions, default
+ *   `https://itera-agent-credentials-api.devfellowship.com`. Trailing slashes removed.
+ * - `jwksUrl`: `<issuer>/.well-known/jwks.json` (null when off); the keys are public.
+ *
+ * Both are public addresses, no secret. The keys are public and fetched from `jwksUrl`.
+ */
+export interface IssuerSessionConfig {
+  issuer: string | null;
+  audience: string;
+  jwksUrl: string | null;
+}
+
+export const DEFAULT_TMA_TENANT_ISSUER = "https://id.devfellowship.com/t/testmyagent";
+export const DEFAULT_TMA_ISSUER_AUDIENCE = "https://itera-agent-credentials-api.devfellowship.com";
+
+export function issuerSessionConfigFromEnv(env: NodeJS.ProcessEnv = process.env): IssuerSessionConfig {
+  const rawIssuer = env.TMA_TENANT_ISSUER?.trim() || DEFAULT_TMA_TENANT_ISSUER;
+  const audience = (env.TMA_ISSUER_AUDIENCE?.trim() || DEFAULT_TMA_ISSUER_AUDIENCE).replace(/\/+$/, "");
+  if (rawIssuer.toLowerCase() === "off") return { issuer: null, audience, jwksUrl: null };
+  const issuer = rawIssuer.replace(/\/+$/, "");
+  return { issuer, audience, jwksUrl: `${issuer}/.well-known/jwks.json` };
+}
+
+/**
  * House pattern for any future secret this API reads (Solana keys, IPFS pinning tokens, etc. —
  * see services/attestation/src/config.ts for the same shape): read from an env var that the deploy
  * platform injects from the secret store, no default, throw loud instead of silently running with a missing credential.
