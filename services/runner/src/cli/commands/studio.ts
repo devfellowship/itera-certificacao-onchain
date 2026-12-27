@@ -4,7 +4,7 @@
 import { flag, flagList, numberFlag, parseArgs } from '../args.js';
 import type { Command } from '../command.js';
 import { apiUrl, CliError } from '../env.js';
-import { apiIntrospect } from '../studio/auth.js';
+import { apiIntrospect, DEFAULT_TENANT_ISSUER } from '../studio/auth.js';
 import type { StudioSources } from '../studio/content.js';
 import { DirCaseStore, GitCaseStore, type CaseStore } from '../studio/case-drafts.js';
 import { buildFixture, FIXTURE_VARIANT, fixtureSourcesAt } from '../studio/fixture.js';
@@ -32,6 +32,8 @@ const USAGE = `usage: tma studio serve --allow-principal <id> [--allow-principal
   Every content request needs a TMA web login (Authorization: Bearer <token>). The TMA API checks the token
   (GET /auth/me at TMA_API_URL); the service never holds the session signing key. Only the principal ids of
   --allow-principal (for example dfl:<uuid>) may read. A CLI session (tma login) is refused.
+  A DFL tenant issuer session (ES256, the DFL OS reads with it) is accepted on the GET routes only, and the TMA
+  API takes each one once. GET /v1/traces/<trace_id>/steps and /time give the rows of one trace.
   --allow-origin    a browser origin that may call it (CORS), for example https://testmyagent.com
   --fixture-principal  a principal id that reads ONLY the synthetic fixture tree of --fixture-root, never a real
                     source (for example the smoke login of the prod checks). Repeatable. A principal on both
@@ -172,7 +174,12 @@ export const studioCommand: Command = {
     const server = await startStudioServer(port, {
       sources,
       ...(fixtureSources ? { fixtureSources } : {}),
-      auth: { introspect: apiIntrospect(api), allowPrincipals: new Set(principals), fixturePrincipals: new Set(fixturePrincipals) },
+      auth: {
+        introspect: apiIntrospect(api),
+        tenantIssuer: DEFAULT_TENANT_ISSUER,
+        allowPrincipals: new Set(principals),
+        fixturePrincipals: new Set(fixturePrincipals),
+      },
       allowOrigins: new Set(origins),
       dryRun: { graderRoot: flag(a, 'grader-root') },
       caseStores: { ...caseStores, ...(judges.length > 0 ? { judges } : {}) },
