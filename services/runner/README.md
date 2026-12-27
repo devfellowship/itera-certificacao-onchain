@@ -341,6 +341,13 @@ tma studio serve --allow-principal dfl:<uuid> --allow-origin https://testmyagent
   field is not served.
 - One request at a time. Tests run on a synthetic fixture (`src/cli/studio/*.test.ts`).
 
+**DFL OS reads (DFL-02BFF).** The serve also accepts a DFL tenant issuer session (ES256, `iss` = the
+`testmyagent` issuer, at most 15 minutes) on the GET routes; the TMA API takes each one once. POST and DELETE
+answer 403 `issuer_session_read_only`. List rows and the record carry `id` = `trace_id`.
+`GET /v1/traces/<trace_id>/steps` gives one row per tool call (the trace of a main run holds the whole session:
+main run first, then subagents by start time). `GET /v1/traces/<trace_id>/time` gives one row per category of
+the run time of that run.
+
 **Fixture principals (task S2S3-FIXTURE-PRINCIPAL).** A prod check (for example the CLAUDE_SMOKE login) must
 see data on S2/S3 without reading a real trace. `tma studio fixture --out <dir>` writes the synthetic tree
 (`src/cli/studio/fixture.ts`, no real text; task `FIXTURE-00001`, session `aaaaaaaa-0000-4000-8000-00000000000a`).

@@ -189,9 +189,12 @@ function pinStatuses(pinsIndex: string | null): Map<string, PinStatus> {
 export function candidateView(r: Row, pin: PinStatus | null, hasTrajectory: boolean) {
   const signals = obj(r.signals);
   const sid = str(r.session_id);
+  const id = sid ? traceId(sid, str(r.agent_id)) : null;
   return {
+    // DFL-02BFF: `id` = `trace_id`, the record key that the DFL OS sheet reads.
+    id,
     // MT-20: the key of the trace (one run). session_id stays a column and a filter.
-    trace_id: sid ? traceId(sid, str(r.agent_id)) : null,
+    trace_id: id,
     session_id: sid,
     agent_id: str(r.agent_id),
     parent_session_id: str(r.parent_session_id),
@@ -725,8 +728,10 @@ export function getTrace(src: StudioSources, sessionId: string, agentId?: string
   const runTitle = run
     ? candidate?.task_name?.trim() || (agentId === undefined ? str(tree?.title) : str(run.description) || str(run.title))
     : null;
+  const id = traceId(sessionId, agentId ?? null);
   return {
-    trace_id: traceId(sessionId, agentId ?? null),
+    id,
+    trace_id: id,
     scope: oneRun ? ('run' as const) : ('session' as const),
     session_id: sessionId,
     agent_id: agentId ?? null,

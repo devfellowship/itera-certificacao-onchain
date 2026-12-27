@@ -5,6 +5,11 @@
 // `dfl:<uuid>` for a DFL login), `amr` (`dfl` | `siws`), `iat`, `exp`, `iss`. A CLI session (`tma login`)
 // also carries `sid`; a web session has none.
 //
+// A second kind of session (plan 20261227-tma-backoffice-improvements, DFL-02BFF): the DFL tenant issuer session
+// that the DFL OS sends when it reads this service. It is an ES256 JWT of at most 15 minutes with `iss` = the
+// `testmyagent` tenant issuer. The TMA API verifies it on `GET /auth/me` (apps/api/src/auth/issuer-session.ts) and
+// uses its `jti` ONCE, so each request here needs a new session. It is read-only, as it is at the TMA API.
+//
 // This service does NOT hold the session secret. The secret signs sessions: a copy on the content host
 // could mint a session for any TMA user. So the signature is checked by the TMA API itself, on every
 // call, through `GET /auth/me` with the caller's token (it also refuses a disabled account). Before that
@@ -28,6 +33,8 @@ export interface AuthDeps {
   allowPrincipals: ReadonlySet<string>;
   /** The principal ids that may read the synthetic fixture tree ONLY. Absent or empty = nobody. */
   fixturePrincipals?: ReadonlySet<string>;
+  /** The `iss` of the DFL tenant issuer sessions (ES256) that may pass the pre-check. Absent or null = none. */
+  tenantIssuer?: string | null;
   /** Clock, for the tests. */
   nowMs?: () => number;
 }
@@ -36,7 +43,8 @@ export interface AuthDeps {
 export type PrincipalKind = 'real' | 'fixture';
 
 export type AuthResult =
-  | { ok: true; principal: string; kind: PrincipalKind }
+  /** `readOnly` is set for a DFL tenant issuer session: GET routes only. */
+  | { ok: true; principal: string; kind: PrincipalKind; readOnly?: true }
   /** `status` is the HTTP answer of the studio service; `reason` is a fixed code, safe to log and return. */
   | { ok: false; status: 401 | 403 | 503; reason: AuthRefusal };
 
@@ -50,6 +58,9 @@ export type AuthRefusal =
   | 'invalid_session'
   | 'account_refused'
   | 'auth_unavailable';
+
+/** The issuer of the DFL tenant sessions of TestMyAgent (the default of the TMA API, TMA_TENANT_ISSUER). */
+export const DEFAULT_TENANT_ISSUER = 'https:' + '//id.devfellowship.com/t/testmyagent';
 
 /** The token of an `Authorization: Bearer <token>` header, or null. */
 export function bearerToken(header: string | string[] | undefined): string | null {
@@ -76,17 +87,23 @@ function decodePart(part: string): Record<string, unknown> | null {
  * The local pre-check. It reads the claims WITHOUT checking the signature, so it can only refuse, never
  * accept: an accepted pre-check still needs the API answer.
  */
-export function precheckToken(token: string, nowMs: number): { ok: true; claims: Claims } | { ok: false; reason: AuthRefusal } {
+export function precheckToken(
+  token: string,
+  nowMs: number,
+  tenantIssuer: string | null = null,
+): { ok: true; claims: Claims; readOnly: boolean } | { ok: false; reason: AuthRefusal } {
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((p) => !/^[A-Za-z0-9_-]+$/.test(p))) return { ok: false, reason: 'malformed_token' };
   const header = decodePart(parts[0]!);
   const claims = decodePart(parts[1]!);
-  if (!header || !claims || header.alg !== 'HS256') return { ok: false, reason: 'malformed_token' };
+  if (!header || !claims) return { ok: false, reason: 'malformed_token' };
+  const issuerSession = header.alg === 'ES256' && !!tenantIssuer && claims.iss === tenantIssuer;
+  if (header.alg !== 'HS256' && !issuerSession) return { ok: false, reason: 'malformed_token' };
   if (typeof claims.sub !== 'string' || typeof claims.exp !== 'number') return { ok: false, reason: 'malformed_token' };
   if (claims.exp * 1000 <= nowMs) return { ok: false, reason: 'expired_token' };
   // A CLI session can be revoked in the API database, which this service cannot read. Web sessions only.
   if ('sid' in claims) return { ok: false, reason: 'cli_session_refused' };
-  return { ok: true, claims: { sub: claims.sub, exp: claims.exp } };
+  return { ok: true, claims: { sub: claims.sub, exp: claims.exp }, readOnly: issuerSession };
 }
 
 /**
@@ -113,7 +130,7 @@ const isKind = (k: PrincipalKind | AuthRefusal): k is PrincipalKind => k === 're
 export async function checkLogin(authorization: string | string[] | undefined, deps: AuthDeps): Promise<AuthResult> {
   const token = bearerToken(authorization);
   if (!token) return { ok: false, status: 401, reason: 'missing_token' };
-  const pre = precheckToken(token, (deps.nowMs ?? Date.now)());
+  const pre = precheckToken(token, (deps.nowMs ?? Date.now)(), deps.tenantIssuer);
   if (!pre.ok) return { ok: false, status: 401, reason: pre.reason };
   const preKind = principalKind(pre.claims.sub, deps);
   if (!isKind(preKind)) return { ok: false, status: 403, reason: preKind };
@@ -130,7 +147,7 @@ export async function checkLogin(authorization: string | string[] | undefined, d
   if (typeof id !== 'string' || id !== pre.claims.sub) return { ok: false, status: 401, reason: 'invalid_session' };
   const kind = principalKind(id, deps);
   if (!isKind(kind)) return { ok: false, status: 403, reason: kind };
-  return { ok: true, principal: id, kind };
+  return { ok: true, principal: id, kind, ...(pre.readOnly ? { readOnly: true as const } : {}) };
 }
 
 /** The introspection call: `GET <api>/auth/me` with the caller's token, 5 s timeout. */

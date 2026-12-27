@@ -15,6 +15,9 @@
 //   GET /v1/traces?limit&offset&l2_class&why&mode&small_diff     S2: candidate traces with pin status and task summary
 //   GET /v1/traces/:trace_id                           S3 (MT-20): ONE run (12 hex), its own summary, steps, first failure
 //   GET /v1/traces/:session_id[?agent_id=...]          S3, the old key: one run with agent_id, else the whole session
+//   GET /v1/traces/:trace_id/steps                     DFL-02BFF: one row per tool call (trace-view.ts)
+//   GET /v1/traces/:trace_id/time                      DFL-02BFF: one row per category of "where time went"
+// A DFL tenant issuer session (auth.ts) reads the GET routes only: POST and DELETE answer 403 issuer_session_read_only.
 //   GET /v1/pins/:pin_sha256                           S13: the session of a review run's case pin over every selection
 //                                                      day, with its task name and task summary (content.ts resolvePin)
 //   GET    /v1/case-drafts                  MT-05: the case drafts of the login's store (fixture or eval repo)
@@ -28,6 +31,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { checkLogin, principalConflicts, type AuthDeps, type PrincipalKind } from './auth.js';
 import { getTrace, getTraceById, listTraces, NotFound, resolvePin, SESSION_ID, TRACE_ID, type StudioSources } from './content.js';
 import { assertDisjointSources } from './fixture.js';
+import { traceSteps, traceTime } from './trace-view.js';
 import { buildCaseDrafts, CASE_DRAFTS_MAX_BODY, CASE_DRAFTS_PATH, CaseDraftRefused, DEFAULT_CASE_JUDGES, parseBuildBody, type CaseStore } from './case-drafts.js';
 import { DRY_RUN_MAX_BODY, DRY_RUN_PATH, DRY_RUN_TIMEOUT_MS, DryRunRefused, parseDryRunBody, probeNetworkSandbox, runDryRun, type DryRunOptions } from './dry-run.js';
 
@@ -96,7 +100,7 @@ export async function route(method: string, rawUrl: string, authorization: strin
   if (method !== 'GET') return json(405, { error: 'method_not_allowed', message: 'this service is read-only' }, { allow: 'GET, OPTIONS' });
   if (url.pathname === '/v1/health') return json(200, { ok: true });
 
-  const traceMatch = /^\/v1\/traces(?:\/([^/]+))?\/?$/.exec(url.pathname);
+  const traceMatch = /^\/v1\/traces(?:\/([^/]+)(?:\/(steps|time))?)?\/?$/.exec(url.pathname);
   const pinMatch = /^\/v1\/pins\/([^/]+)\/?$/.exec(url.pathname);
   if (!traceMatch && !pinMatch) return json(404, { error: 'not_found' });
 
@@ -130,6 +134,8 @@ export async function route(method: string, rawUrl: string, authorization: strin
     } catch {
       return json(400, { error: 'bad_session_id' });
     }
+    if (traceMatch[2] === 'steps') return json(200, traceSteps(sources, sessionId));
+    if (traceMatch[2] === 'time') return json(200, traceTime(sources, sessionId));
     // MT-20: a 12-hex segment is a trace id (one run); a session id is the old key. A session id is never 12 hex here:
     // the index keys sessions by UUID (36 characters).
     if (TRACE_ID.test(sessionId)) return json(200, getTraceById(sources, sessionId));
@@ -175,6 +181,10 @@ export async function caseDraftsRoute(req: IncomingMessage, opts: StudioServerOp
   if (!login.ok) {
     req.resume();
     return json(login.status, { error: login.reason });
+  }
+  if (login.readOnly && method !== 'GET') {
+    req.resume();
+    return json(403, { error: 'issuer_session_read_only' });
   }
   const sources = sourcesFor(login, opts);
   const store = storeFor(login, opts);
@@ -237,6 +247,10 @@ export async function dryRunRoute(req: IncomingMessage, opts: StudioServerOption
   if (!login.ok) {
     req.resume();
     return json(login.status, { error: login.reason });
+  }
+  if (login.readOnly) {
+    req.resume();
+    return json(403, { error: 'issuer_session_read_only' });
   }
   // The dry run reads the grader library of the host and runs grader code: real principals only.
   if (login.kind !== 'real') {
