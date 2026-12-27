@@ -110,7 +110,7 @@ describe('the rows of the OS sheet', () => {
       ['main', 1, true, false],
       [FX.subAgent, 0, false, true],
     ]);
-    expect(r.body.rows[0]).toMatchObject({ id: `${MAIN}-0`, step: 'build/test', target: 'npm', duration_ms: 10 });
+    expect(r.body.rows[0]).toMatchObject({ id: `${MAIN}-0`, step: 'other', target: 'npm', duration_ms: 10 });
     const sub = await get(`/v1/traces/${SUB}/steps`);
     expect(sub.body.rows.map((x: any) => [x.run, x.first_failure])).toEqual([[FX.subAgent, true]]);
   });
