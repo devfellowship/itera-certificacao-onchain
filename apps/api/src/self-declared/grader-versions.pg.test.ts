@@ -31,8 +31,27 @@ describe.skipIf(!URL_)("PgGraderVersionsReader on Postgres", () => {
   it("lists only the tenant's versions and reads a detail", async () => {
     const list = await reader.list(t1);
     expect(list.map((g) => g.graderId)).toEqual(["hidden-tests"]);
-    expect(list[0]).toMatchObject({ semver: "1.0.0", kind: "code", usedByCount: 0 });
+    expect(list[0]).toMatchObject({ semver: "1.0.0", kind: "code", usedByCount: 0, proof: null, tpr: null, tnr: null, calibration: null });
     expect(await reader.detail(id1, t1)).toMatchObject({ id: id1, recentRuns: [] });
+  });
+
+  it("lists the proof, the rates and the calibration of a judge version with the detail columns (DFL-02BBE)", async () => {
+    const t3 = `gv-${randomUUID().slice(0, 8)}`;
+    try {
+      await pool.query(
+        `insert into public.grader_versions (tenant, grader_id, semver, kind, code_sha256, judge_model_id, tpr, tnr, calibration)
+         values ($1, 'external-block-handling', '1.0.0', 'judge', $2, 'anthropic/claude-sonnet-5.5', 0.9302, 0.9069, $3)`,
+        [t3, "c".repeat(64), { n_labels: 90, n_test: 86, tp: 40, fn: 3, tn: 39, fp: 4, realigned_at: "2026-11-12" }],
+      );
+      await pool.query(`insert into public.grader_versions (tenant, grader_id, semver, kind, code_sha256, proof_caught, proof_total) values ($1, 'hidden-tests', '1.0.0', 'code', $2, 2, 3)`, [t3, "d".repeat(64)]);
+      const byId = Object.fromEntries((await reader.list(t3)).map((g) => [g.graderId, g]));
+      expect(byId["external-block-handling"]).toMatchObject({
+        kind: "judge", proof: null, tpr: 0.9302, tnr: 0.9069, calibration: { nLabels: 90, nTest: 86, tp: 40, fn: 3, tn: 39, fp: 4, realignedAt: "2026-11-12" },
+      });
+      expect(byId["hidden-tests"]).toMatchObject({ kind: "code", proof: { caught: 2, total: 3 }, tpr: null, tnr: null, calibration: null });
+    } finally {
+      await pool.query(`delete from public.grader_versions where tenant = $1`, [t3]);
+    }
   });
 
   it("answers null for another tenant", async () => {
