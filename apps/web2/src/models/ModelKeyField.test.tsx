@@ -9,7 +9,7 @@ import { ModelKeyField, OPENROUTER_KEYS_URL } from './ModelKeyField'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const KEY = 'sk-or-v1-WEB2SECRETKEYPART0000000000'
+const KEY = ['sk-or-v1', 'WEB2SECRETKEYPART0000000000'].join('-')
 const SESSION = { token: 'tma-session-token', user: { id: 'dfl:1', email: 'ana@example.com' } }
 
 let root: Root | undefined

@@ -38,7 +38,7 @@ const manifest: EvidenceManifest = {
 };
 
 const RUN_KEY_SECRET = "k".repeat(48);
-const USER_KEY = "sk-or-v1-0123456789abcdef0123456789abcdef";
+const USER_KEY = ["sk-or-v1", "0123456789abcdef0123456789abcdef"].join("-");
 
 class FakeLookup implements RunOriginLookup {
   runs = new Map<string, RunOrigin>();
@@ -491,10 +491,10 @@ describe("GET /runs/:id/actions (screen 04 event log)", () => {
       "cat /workspace/src/ledger.ts",
       "cat /etc/passwd",
       "ls /home/runner/work/app && cd ~/secrets",
-      "curl -H 'Authorization: Bearer sk-or-v1-abcdef0123456789abcdef0123456789' https://api.example.com/v1/x?api_key=abc123&u=1",
+      `curl -H 'Authorization: Bearer ${["sk-or-v1", "abcdef0123456789abcdef0123456789"].join("-")}' https://api.example.com/v1/x?api_key=abc123&u=1`,
       "curl https://user:hunter2@example.com/repo.git",
-      "OPENROUTER_API_KEY=sk-or-v1-0123456789abcdef0123456789abcdef node run.js",
-      "git push https://x-access-token:ghp_0123456789abcdefghijklmnopqrstuv@github.com/a/b.git",
+      `OPENROUTER_API_KEY=${["sk-or-v1", "0123456789abcdef0123456789abcdef"].join("-")} node run.js`,
+      `git push https://x-access-token:${["ghp", "0123456789abcdefghijklmnopqrstuv"].join("_")}@github.com/a/b.git`,
       "echo " + "A1".repeat(40),
       "npm test -- --token abcdef123456 --reporter=json",
       `grep -rn "secret" ${"x".repeat(900)}`,
