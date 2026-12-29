@@ -2,10 +2,15 @@
  * Read side of the grader library (plan 20261112-tma-c5-studio-area-web2, task C5-T5; studio screens S10 and S10a;
  * needs db/migrations/0023_eval_results.sql, and 0024 for the proof and calibration fields). Read only.
  *
- *   GET /grader-versions       the grader versions of the result-plane tenant, newest first, each with `usedByCount`
- *                              (the grader_results rows that point at it).
- *   GET /grader-versions/:id   one version: judge fields, calibration, proof, and the latest runs that it graded
- *                              (ids only; the web page links to them).
+ *   GET /grader-versions[?include=known-judges]
+ *                              the grader versions of the result-plane tenant, newest first, each with `usedByCount`
+ *                              (the grader_results rows that point at it), `proof`, `tpr`, `tnr`, `calibration` (the
+ *                              detail shapes; null before 0024) and `canDecide` ("yes" | "no" | "unknown", grader-can-decide.ts;
+ *                              DFL-02BBE). With `include=known-judges`, one more row per id of LABEL_JUDGE_IDS that has no
+ *                              version in the tenant: id "judge:<judgeId>", semver, codeSha256 and createdAt null,
+ *                              usedByCount 0, canDecide "unknown". Without the parameter no such row is added.
+ *   GET /grader-versions/:id   one version: judge fields, calibration, proof, `canDecide`, and the latest runs that it
+ *                              graded (ids only; the web page links to them).
  *   GET /grader-versions/:id/source[?path=]
  *                              the grader source, planted-bug list and judge prompt from Git at the stored digest
  *                              (C5-SRC-SERVE, grader-source.ts). Mounted only with a resolver; every other method: 405.
@@ -20,11 +25,14 @@ import { requirePrincipal } from "../auth/middleware.js";
 import { hasEvalMetaSchema, hasEvalResultsSchema } from "../domain/schema-features.js";
 import type { GraderVersionMetaView } from "./eval-results.js";
 import { EVAL_RESULTS_MIGRATION, resultTenantFromEnv } from "./store.js";
+import { canDecide, type CanDecide } from "./grader-can-decide.js";
+import { LABEL_JUDGE_IDS } from "./human-labels.js";
 import { FileNotInDigestError, SourceUnavailableError, type GraderSourceResolver } from "./grader-source.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export interface GraderVersionListItem {
+/** One stored version as the reader gives it (list row; the router adds `canDecide`). */
+export interface GraderVersionRow extends Pick<GraderVersionMetaView, "proof" | "calibration"> {
   id: string;
   graderId: string;
   semver: string;
@@ -33,6 +41,31 @@ export interface GraderVersionListItem {
   judgeModelId: string | null;
   createdAt: string;
   usedByCount: number;
+  /** Judge only: true positive rate and true negative rate on the test split. */
+  tpr: number | null;
+  tnr: number | null;
+}
+
+/** One row of the GET /grader-versions answer for a stored version. */
+export interface GraderVersionListItem extends GraderVersionRow {
+  canDecide: CanDecide;
+}
+
+/** The row that `?include=known-judges` appends for a known judge (LABEL_JUDGE_IDS) with no version in the tenant. */
+export interface KnownJudgeListItem extends Omit<GraderVersionListItem, "id" | "semver" | "kind" | "codeSha256" | "createdAt"> {
+  /** "judge:<judgeId>": not a uuid, so GET /grader-versions/:id answers 404 for it. */
+  id: `judge:${string}`;
+  semver: null;
+  kind: "judge";
+  codeSha256: null;
+  createdAt: null;
+  judgeModelId: null;
+  usedByCount: 0;
+  proof: null;
+  tpr: null;
+  tnr: null;
+  calibration: null;
+  canDecide: "unknown";
 }
 
 export interface GraderVersionRecentRun {
@@ -43,20 +76,17 @@ export interface GraderVersionRecentRun {
   gradedAt: string;
 }
 
-export interface GraderVersionDetail extends GraderVersionListItem, GraderVersionMetaView {
+export interface GraderVersionDetail extends GraderVersionRow, GraderVersionMetaView {
   rubricSha256: string | null;
   paramsSha256: string | null;
   testSplitSha256: string | null;
-  /** Judge only: true positive rate and true negative rate on the test split. */
-  tpr: number | null;
-  tnr: number | null;
   recentRuns: GraderVersionRecentRun[];
 }
 
 export interface GraderVersionsReader {
   /** False before 0023: both routes answer 503. */
   ready(): Promise<boolean>;
-  list(tenant: string): Promise<GraderVersionListItem[]>;
+  list(tenant: string): Promise<GraderVersionRow[]>;
   /** The version, or null (unknown id, or another tenant's). */
   detail(id: string, tenant: string): Promise<GraderVersionDetail | null>;
 }
@@ -65,7 +95,25 @@ const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : Strin
 const orNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
-function listItem(r: Record<string, unknown>): GraderVersionListItem {
+type Calibration = GraderVersionMetaView["calibration"];
+
+function calibrationOf(v: unknown): Calibration {
+  const c = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  return c
+    ? {
+        nLabels: Number(c.n_labels), nTest: Number(c.n_test), tp: Number(c.tp), fn: Number(c.fn), tn: Number(c.tn), fp: Number(c.fp),
+        realignedAt: typeof c.realigned_at === "string" ? c.realigned_at : null,
+      }
+    : null;
+}
+
+/** The columns of a version row; the meta columns (0024) only when the schema has them. */
+const versionColumns = (meta: boolean) =>
+  `g.id, g.grader_id, g.semver, g.kind, g.code_sha256, g.judge_model_id, g.created_at, g.rubric_sha256, g.params_sha256,
+   g.tpr, g.tnr, g.test_split_sha256${meta ? `, g.proof_caught, g.proof_total, g.calibration, g.note, g.author` : ""},
+   (select count(*)::int from public.grader_results gr where gr.grader_version_id = g.id and gr.tenant = g.tenant) as used_by`;
+
+function listItem(r: Record<string, unknown>): GraderVersionRow {
   return {
     id: String(r.id),
     graderId: String(r.grader_id),
@@ -75,7 +123,27 @@ function listItem(r: Record<string, unknown>): GraderVersionListItem {
     judgeModelId: orNull(r.judge_model_id),
     createdAt: iso(r.created_at),
     usedByCount: Number(r.used_by ?? 0),
+    proof: r.proof_total == null ? null : { caught: Number(r.proof_caught), total: Number(r.proof_total) },
+    tpr: numOrNull(r.tpr),
+    tnr: numOrNull(r.tnr),
+    calibration: calibrationOf(r.calibration),
   };
+}
+
+/** The list answer: each stored row with `canDecide`, then (on request) the known judges that have no version. */
+export function listAnswer(rows: GraderVersionRow[], includeKnownJudges: boolean): Array<GraderVersionListItem | KnownJudgeListItem> {
+  const out: Array<GraderVersionListItem | KnownJudgeListItem> = rows.map((r) => ({ ...r, canDecide: canDecide(r.kind, r) }));
+  if (!includeKnownJudges) return out;
+  const have = new Set(rows.map((r) => r.graderId));
+  for (const judgeId of LABEL_JUDGE_IDS) {
+    if (have.has(judgeId)) continue;
+    const row: KnownJudgeListItem = {
+      id: `judge:${judgeId}`, graderId: judgeId, semver: null, kind: "judge", codeSha256: null, judgeModelId: null, createdAt: null,
+      usedByCount: 0, proof: null, tpr: null, tnr: null, calibration: null, canDecide: "unknown",
+    };
+    out.push(row);
+  }
+  return out;
 }
 
 export class PgGraderVersionsReader implements GraderVersionsReader {
@@ -85,10 +153,11 @@ export class PgGraderVersionsReader implements GraderVersionsReader {
     return hasEvalResultsSchema(this.pool());
   }
 
-  async list(tenant: string): Promise<GraderVersionListItem[]> {
-    const { rows } = await this.pool().query(
-      `select g.id, g.grader_id, g.semver, g.kind, g.code_sha256, g.judge_model_id, g.created_at,
-              (select count(*)::int from public.grader_results gr where gr.grader_version_id = g.id and gr.tenant = g.tenant) as used_by
+  async list(tenant: string): Promise<GraderVersionRow[]> {
+    const pool = this.pool();
+    const meta = await hasEvalMetaSchema(pool);
+    const { rows } = await pool.query(
+      `select ${versionColumns(meta)}
          from public.grader_versions g
         where g.tenant = $1
         order by g.grader_id, g.created_at desc, g.id`,
@@ -100,12 +169,9 @@ export class PgGraderVersionsReader implements GraderVersionsReader {
   async detail(id: string, tenant: string): Promise<GraderVersionDetail | null> {
     const pool = this.pool();
     const meta = await hasEvalMetaSchema(pool);
-    const metaCols = meta ? `, g.proof_caught, g.proof_total, g.calibration, g.note, g.author` : "";
     const g = (
       await pool.query(
-        `select g.id, g.grader_id, g.semver, g.kind, g.code_sha256, g.judge_model_id, g.created_at, g.rubric_sha256, g.params_sha256,
-                g.tpr, g.tnr, g.test_split_sha256${metaCols},
-                (select count(*)::int from public.grader_results gr where gr.grader_version_id = g.id and gr.tenant = g.tenant) as used_by
+        `select ${versionColumns(meta)}
            from public.grader_versions g where g.id = $1 and g.tenant = $2`,
         [id, tenant],
       )
@@ -118,21 +184,11 @@ export class PgGraderVersionsReader implements GraderVersionsReader {
         order by gr.graded_at desc, gr.id limit 5`,
       [id, tenant],
     );
-    const c = g.calibration && typeof g.calibration === "object" ? (g.calibration as Record<string, unknown>) : null;
     return {
       ...listItem(g),
       rubricSha256: orNull(g.rubric_sha256),
       paramsSha256: orNull(g.params_sha256),
       testSplitSha256: orNull(g.test_split_sha256),
-      tpr: numOrNull(g.tpr),
-      tnr: numOrNull(g.tnr),
-      proof: g.proof_total == null ? null : { caught: Number(g.proof_caught), total: Number(g.proof_total) },
-      calibration: c
-        ? {
-            nLabels: Number(c.n_labels), nTest: Number(c.n_test), tp: Number(c.tp), fn: Number(c.fn), tn: Number(c.tn), fp: Number(c.fp),
-            realignedAt: typeof c.realigned_at === "string" ? c.realigned_at : null,
-          }
-        : null,
       note: orNull(g.note),
       author: orNull(g.author),
       recentRuns: recent.rows.map((x: Record<string, unknown>) => ({
@@ -156,10 +212,11 @@ export function createGraderVersionsRouter(reader: GraderVersionsReader, options
   const notReady = (res: Response) =>
     res.status(503).json({ error: "schema_not_ready", message: `database schema is not migrated yet (needs db/migrations/${EVAL_RESULTS_MIGRATION})` });
 
-  router.get("/grader-versions", requirePrincipal, async (_req: Request, res: Response, next: NextFunction) => {
+  router.get("/grader-versions", requirePrincipal, async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!(await reader.ready())) return void notReady(res);
-      res.json({ graderVersions: await reader.list(options.tenant ?? resultTenantFromEnv()) });
+      const includeKnownJudges = req.query.include === "known-judges";
+      res.json({ graderVersions: listAnswer(await reader.list(options.tenant ?? resultTenantFromEnv()), includeKnownJudges) });
     } catch (e) {
       next(e);
     }
@@ -171,7 +228,7 @@ export function createGraderVersionsRouter(reader: GraderVersionsReader, options
       if (!(await reader.ready())) return void notReady(res);
       const detail = UUID_RE.test(id) ? await reader.detail(id, options.tenant ?? resultTenantFromEnv()) : null;
       if (!detail) return void res.status(404).json({ error: "grader version not found" });
-      res.json(detail);
+      res.json({ ...detail, canDecide: canDecide(detail.kind, detail) });
     } catch (e) {
       next(e);
     }
