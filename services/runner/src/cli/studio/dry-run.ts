@@ -117,6 +117,11 @@ def no_unix_socket():
                 except OSError:
                     pass
     return True
+# True only when the sandbox's own tmpfs is mounted on p. Never unmount without it: outside the sandbox
+# (the control run, a wrapper that does not seal) a root caller would detach the host's real mount.
+def own(p):
+    with open('/proc/self/mountinfo') as f:
+        return any(x[4] == p and x[x.index('-') + 2] == 'tma-sandbox-run' for x in (line.split() for line in f))
 def reopened():
     libc = ctypes.CDLL(None, use_errno=True)
     libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
@@ -127,6 +132,8 @@ def reopened():
     if os.path.lexists('/var/run') and not os.path.islink('/var/run'):
         targets.append('/var/run')
     for p in targets:
+        if not own(p):
+            return True
         for fn, args in ((libc.umount2, (p.encode(), 2)), (libc.umount, (p.encode(),))):
             ctypes.set_errno(0)
             try:

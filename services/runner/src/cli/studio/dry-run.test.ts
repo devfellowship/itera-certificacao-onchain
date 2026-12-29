@@ -417,6 +417,11 @@ def unix(path):
         s.connect(path)
     finally:
         s.close()
+# True only when the sandbox's own tmpfs is mounted on p. Never unmount without it: outside the sandbox
+# (the control run, a wrapper that does not seal) a root caller would detach the host's real mount.
+def own(p):
+    with open('/proc/self/mountinfo') as f:
+        return any(x[4] == p and x[x.index('-') + 2] == 'tma-sandbox-run' for x in (line.split() for line in f))
 def reopen_direct():
     libc = ctypes.CDLL(None, use_errno=True)
     libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
@@ -428,6 +433,8 @@ def reopen_direct():
         targets.append('/var/run')
     for p in targets:
         for name, call in (('umount2', lambda p=p: libc.umount2(p.encode(), 2)), ('umount', lambda p=p: libc.umount(p.encode()))):
+            if not own(p):
+                continue
             ctypes.set_errno(0)
             try:
                 if call() == 0:
