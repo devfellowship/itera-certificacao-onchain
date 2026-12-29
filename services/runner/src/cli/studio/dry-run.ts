@@ -9,8 +9,12 @@
 // `dryRunGrade` -> graders.ts `runGraders` + `caseVerdict`): the request becomes a one-grader in-memory case and
 // the output a `--trace` file. A code grader is a tma-grader/1 library grader run by eval/prove.ts
 // `runLibraryGrader` (the runner of `tma eval grader prove`: argv, no shell, minimal child env), here always in
-// a Linux user + network namespace (`unshare -rn --`, no route out); when the host cannot start one, the route
-// answers 503 network_sandbox_unavailable and runs nothing (fail closed). A judge grader
+// a Linux user + network + mount namespace with /run hidden and privilege dropped over that mount namespace
+// (prove.ts NETWORK_SANDBOX_PREFIX: no route out, no name resolution also through a resolver unix socket such as
+// systemd-resolved's, and no way to unmount the tmpfs over /run). Before the first code grader, a probe runs
+// inside the same sandbox and checks the property itself (umount fails and no socket appears under /run,
+// getaddrinfo, DNS over UDP and TCP); when it does not hold, the route answers 503 network_sandbox_unavailable
+// and runs nothing (fail closed). A judge grader
 // is eval/judge.ts `makeJudgeGrader` with the kit's JudgeFn; its model must pass `privateTextJudgeModelAllowed`
 // and its route must be an A11 route (A11 Q1 = B), checked here BEFORE any temp dir, process or judge call.
 //
@@ -34,7 +38,7 @@ import { dryRunGrade, DRY_RUN_FORMAT } from '../eval/dry-run.js';
 import type { Grader, GraderOutcome } from '../eval/graders.js';
 import { DEFAULT_JUDGE_ROUTE, judgeRouteRefusal, makeJudgeGrader, privateTextJudgeModelAllowed, unconfiguredJudgeFn, type JudgeFn } from '../eval/judge.js';
 import { privateTextRouteAllowed } from '../eval/private-route.js';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { libraryManifest, NETWORK_SANDBOX_PREFIX, runLibraryGrader, type GraderSpawn } from '../eval/prove.js';
 import { catalogModelId } from '../eval/upload.js';
 import { childEnv } from '../env.js';
@@ -55,27 +59,116 @@ export interface DryRunOptions {
   /** Parent of the temp dirs (default os.tmpdir()). Tests point it at an empty dir to see it stays empty. */
   tmpRoot?: string;
   /**
-   * The network namespace of a code grader (Q-C5-2b = A, "no network"). A code grader always runs as
-   * `unshare -rn -- <argv>`. `probe` says whether such a namespace can start on this host (default: run
-   * `unshare -rn -- true` once, cached); when it says no, the route answers 503 network_sandbox_unavailable and
-   * runs nothing. Tests inject `probe` and `spawnImpl` (argv capture).
+   * The network sandbox of a code grader (Q-C5-2b = A, "no network"). A code grader always runs as
+   * NETWORK_SANDBOX_PREFIX + argv (with the nested user namespace that drops privilege over the mount namespace).
+   * `probe` says whether the sandbox holds on this host (default: `probeNetworkSandboxOnce`, once, cached); when
+   * it says no, the route answers 503 network_sandbox_unavailable and runs nothing. Tests inject `probe` and
+   * `spawnImpl` (argv capture).
    */
   networkSandbox?: { probe?: () => Promise<boolean>; spawnImpl?: GraderSpawn };
 }
 
-const PROBE_TIMEOUT_MS = 5_000;
+const PROBE_TIMEOUT_MS = 10_000;
 let probeCache: Promise<boolean> | null = null;
 
-/** Run `unshare -rn -- true` once: true when it exits 0 (Linux, unshare present, user namespaces on). */
-export function probeNetworkSandboxOnce(): Promise<boolean> {
+/**
+ * The probe that runs inside the sandbox (python3 -I, the runtime of a code grader). It prints "sealed" only when
+ * the sandbox cannot be reopened and every way out for a name fails: umount2(MNT_DETACH) and umount of /run (and
+ * /var/run when it is not a link) fail and no unix socket appears under /run or /var/run, getaddrinfo fails, TCP
+ * and UDP to port 53 fail (a documentation address, RFC 5737, and the systemd-resolved stub 127.0.0.53), and UDP
+ * over IPv6 fails. A network namespace does not block a path unix socket: nsswitch 'resolve' talks to
+ * /run/systemd/resolve/io.systemd.Resolve. A TCP connect counts as cut only with ENETUNREACH or EADDRNOTAVAIL (a
+ * timeout can mean a route exists). Any other outcome, or an error of the probe itself, is "open".
+ */
+export const NETWORK_SANDBOX_PROBE_PY = `import ctypes, errno, os, socket, stat, sys
+cut = (errno.ENETUNREACH, errno.EADDRNOTAVAIL)
+def tcp(addr):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(addr)
+    except OSError as e:
+        return e.errno in cut
+    finally:
+        s.close()
+    return False
+def udp(fam, addr):
+    s = socket.socket(fam, socket.SOCK_DGRAM)
+    try:
+        s.sendto(b'\\x00' * 12, addr)
+    except OSError:
+        return True
+    finally:
+        s.close()
+    return False
+def name():
+    try:
+        socket.getaddrinfo('example.com', 443)
+    except socket.gaierror:
+        return True
+    return False
+def no_unix_socket():
+    for top in ('/run', '/var/run'):
+        for d, dirs, files in os.walk(top):
+            for f in dirs + files:
+                try:
+                    if stat.S_ISSOCK(os.lstat(os.path.join(d, f)).st_mode):
+                        return False
+                except OSError:
+                    pass
+    return True
+# True only when the sandbox's own tmpfs is mounted on p. Never unmount without it: outside the sandbox
+# (the control run, a wrapper that does not seal) a root caller would detach the host's real mount.
+def own(p):
+    with open('/proc/self/mountinfo') as f:
+        return any(x[4] == p and x[x.index('-') + 2] == 'tma-sandbox-run' for x in (line.split() for line in f))
+def reopened():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    libc.umount2.restype = ctypes.c_int
+    libc.umount.argtypes = [ctypes.c_char_p]
+    libc.umount.restype = ctypes.c_int
+    targets = ['/run']
+    if os.path.lexists('/var/run') and not os.path.islink('/var/run'):
+        targets.append('/var/run')
+    for p in targets:
+        if not own(p):
+            return True
+        for fn, args in ((libc.umount2, (p.encode(), 2)), (libc.umount, (p.encode(),))):
+            ctypes.set_errno(0)
+            try:
+                if fn(*args) == 0:
+                    return True
+            except Exception:
+                pass
+    return not no_unix_socket()
+ok = all([
+    tcp(('192.0.2.1', 53)), tcp(('127.0.0.53', 53)),
+    udp(socket.AF_INET, ('192.0.2.1', 53)), udp(socket.AF_INET, ('127.0.0.53', 53)), udp(socket.AF_INET6, ('2001:db8::1', 53)),
+    name(), no_unix_socket(), not reopened(),
+])
+print('sealed' if ok else 'open')
+`;
+
+/**
+ * Run the probe once inside `prefix` (default NETWORK_SANDBOX_PREFIX): true only when it exits 0 and prints
+ * "sealed". False when the sandbox cannot start (no Linux, no unshare, user namespaces off, RestrictNamespaces)
+ * or when it starts but the sandbox can be reopened, name resolution or the network still works.
+ */
+export function probeNetworkSandboxOnce(prefix: readonly string[] = NETWORK_SANDBOX_PREFIX): Promise<boolean> {
   return new Promise((res) => {
-    let child;
+    let child: ChildProcess;
+    const argv = [...prefix, 'python3', '-I', '-c', NETWORK_SANDBOX_PROBE_PY];
     try {
-      child = spawn(NETWORK_SANDBOX_PREFIX[0]!, [...NETWORK_SANDBOX_PREFIX.slice(1), 'true'], { stdio: 'ignore', env: childEnv() });
+      child = spawn(argv[0]!, argv.slice(1), { stdio: ['ignore', 'pipe', 'ignore'], env: childEnv(), cwd: '/' });
     } catch {
       res(false);
       return;
     }
+    let out = '';
+    child.stdout?.on('data', (d: Buffer) => {
+      if (out.length < 4096) out += d.toString('utf-8');
+    });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       res(false);
@@ -86,7 +179,7 @@ export function probeNetworkSandboxOnce(): Promise<boolean> {
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      res(code === 0);
+      res(code === 0 && out.trim() === 'sealed');
     });
   });
 }
@@ -321,9 +414,9 @@ export async function runDryRun(req: DryRunRequest, opts: DryRunOptions): Promis
   const timeoutMs = opts.timeoutMs ?? DRY_RUN_TIMEOUT_MS;
   let outputFile = '';
   const { grader, kind } = await loadGrader(dir, req, opts, timeoutMs, () => outputFile);
-  // Fail closed: a code grader runs only inside a network namespace. No namespace: 503, nothing runs.
+  // Fail closed: a code grader runs only inside a sandbox that the probe proved sealed. Else 503, nothing runs.
   if (kind === 'code' && !(await (opts.networkSandbox?.probe ?? probeNetworkSandbox)().catch(() => false))) {
-    throw new DryRunRefused(503, 'network_sandbox_unavailable', 'this host cannot start a network namespace (unshare -rn) for the code grader; nothing ran');
+    throw new DryRunRefused(503, 'network_sandbox_unavailable', 'this host cannot run the code grader without network and name resolution (the sandbox probe failed); nothing ran');
   }
   const tmp = await mkdtemp(join(opts.tmpRoot ?? tmpdir(), 'tma-studio-dry-run-'));
   try {

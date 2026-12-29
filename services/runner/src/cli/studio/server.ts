@@ -26,7 +26,8 @@
 //   DELETE /v1/case-drafts/:case_key        MT-05: remove one draft of the fixture store (a real draft: close its PR)
 //   POST /grade/dry-run                                S10a/S11a: one grader grades one output; nothing stored.
 //        Same login as the GET routes; JSON body <= 256 KB (413); one dry run at a time (429); 504 after the timeout;
-//        a code grader runs in a network namespace (unshare -rn), 503 network_sandbox_unavailable when there is none.
+//        a code grader runs in a network + mount namespace with /run hidden (no network, no name resolution);
+//        503 network_sandbox_unavailable when the sandbox probe fails.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { checkLogin, principalConflicts, type AuthDeps, type PrincipalKind } from './auth.js';
 import { getTrace, getTraceById, listTraces, NotFound, resolvePin, SESSION_ID, TRACE_ID, type StudioSources } from './content.js';
