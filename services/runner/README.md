@@ -346,7 +346,8 @@ tma studio serve --allow-principal dfl:<uuid> --allow-origin https://testmyagent
 answer 403 `issuer_session_read_only`. List rows and the record carry `id` = `trace_id`.
 `GET /v1/traces/<trace_id>/steps` gives one row per tool call (the trace of a main run holds the whole session:
 main run first, then subagents by start time). `GET /v1/traces/<trace_id>/time` gives one row per category of
-the run time of that run.
+the run time of that run, with its part of that time as `share` (0 to 1) and as `pct` (0 to 100, kept until the
+DFL OS screen definition reads `share`).
 
 **Fixture principals (task S2S3-FIXTURE-PRINCIPAL).** A prod check (for example the CLAUDE_SMOKE login) must
 see data on S2/S3 without reading a real trace. `tma studio fixture --out <dir>` writes the synthetic tree

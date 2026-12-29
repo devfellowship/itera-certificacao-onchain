@@ -164,7 +164,9 @@ function spanKind(s: Span): Kind {
 
 /**
  * GET /v1/traces/:trace_id/time — where the wall time of the trace's own run went, the longest first. Tool time comes
- * from the call durations; "Between calls" is the wall time that no call explains. `pct` is the share of the run time.
+ * from the call durations; "Between calls" is the wall time that no call explains. `share` is the part of the run time
+ * from 0 to 1, for the DFL OS percent cell. `pct` is the same value from 0 to 100: it stays because the live screen
+ * definition reads it until that definition is changed after the deploy.
  */
 export function traceTime(src: StudioSources, id: string) {
   const trace = getTraceById(src, id);
@@ -181,14 +183,19 @@ export function traceTime(src: StudioSources, id: string) {
   if (wallMs > toolMs) by.set('between', { calls: 0, ms: wallMs - toolMs });
   const base = Math.max(wallMs, toolMs);
   const rows = [...by]
-    .map(([kind, v]) => ({
-      id: kind,
-      trace_id: id,
-      category: KIND_LABEL[kind],
-      calls: v.calls,
-      duration_ms: v.ms,
-      pct: base > 0 && v.ms > 0 ? Math.max(1, Math.round((v.ms / base) * 100)) : 0,
-    }))
+    .map(([kind, v]) => {
+      // Whole percents of the run; a category with time shows at least 1.
+      const pct = base > 0 && v.ms > 0 ? Math.max(1, Math.round((v.ms / base) * 100)) : 0;
+      return {
+        id: kind,
+        trace_id: id,
+        category: KIND_LABEL[kind],
+        calls: v.calls,
+        duration_ms: v.ms,
+        pct,
+        share: pct / 100,
+      };
+    })
     .sort((a, b) => b.duration_ms - a.duration_ms || a.category.localeCompare(b.category));
   return { trace_id: id, total: rows.length, rows };
 }
