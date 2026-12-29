@@ -120,11 +120,11 @@ describe('the rows of the OS sheet', () => {
     expect(r.status).toBe(200);
     // The subagent run: 2 s of wall time, one test call of 10 ms.
     expect(r.body.rows).toEqual([
-      { id: 'between', trace_id: SUB, category: 'Between calls', calls: 0, duration_ms: 1990, pct: 100 },
-      { id: 'test', trace_id: SUB, category: 'Tests', calls: 1, duration_ms: 10, pct: 1 },
+      { id: 'between', trace_id: SUB, category: 'Between calls', calls: 0, duration_ms: 1990, pct: 100, share: 1 },
+      { id: 'test', trace_id: SUB, category: 'Tests', calls: 1, duration_ms: 10, pct: 1, share: 0.01 },
     ]);
     const main = await get(`/v1/traces/${MAIN}/time`);
-    expect(main.body.rows).toEqual([{ id: 'test', trace_id: MAIN, category: 'Tests', calls: 2, duration_ms: 20, pct: 100 }]);
+    expect(main.body.rows).toEqual([{ id: 'test', trace_id: MAIN, category: 'Tests', calls: 2, duration_ms: 20, pct: 100, share: 1 }]);
   });
 
   it('a fixture principal reads only the fixture tree; a bad id is refused', async () => {
