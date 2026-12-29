@@ -174,13 +174,15 @@ export function parseAnswer(stdout: string): boolean | null {
 
 /**
  * The fixed script that runs inside the new mount namespace before the grader: it mounts an empty tmpfs over
- * /run (and over /var/run when it is not a link to /run), then execs the grader argv ("$@", no shell parsing).
- * A failed mount stops here: the grader does not run (fail closed).
+ * /run (and over /var/run when it is not a link to /run), then drops privilege over the mount namespace with
+ * `exec unshare -U -- "$@"` (a nested user namespace has no capability over the parent mount namespace, so
+ * `umount /run` fails and `unshare -rm` there answers "Operation not permitted"). The grader argv is passed
+ * as "$@" (no shell parsing). A failed mount or unshare stops here: the grader does not run (fail closed).
  */
 export const NETWORK_SANDBOX_SCRIPT = [
   'set -e',
   'for d in /run /var/run; do if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=64k,mode=755 tma-sandbox-run "$d"; fi; done',
-  'exec "$@"',
+  'exec unshare -U -- "$@"',
 ].join('\n');
 
 /**
@@ -190,6 +192,8 @@ export const NETWORK_SANDBOX_SCRIPT = [
  * - The mount namespace hides /run: a network namespace does NOT block a path unix socket, and nsswitch
  *   'resolve' / 'mdns' / nscd resolve a name through /run/systemd/resolve, /run/avahi-daemon, /run/nscd or
  *   /run/dbus. With /run empty, getaddrinfo has no way out, and no other host socket (docker, dbus) is reachable.
+ * - The nested user namespace drops the grader's privilege over that mount namespace, so it cannot unmount the
+ *   tmpfs to reveal the host /run again.
  * The grader dir and the temp dir must be outside /run (they are hidden too; the grader then fails, closed).
  * Used by the studio dry run (C5-T10, TMA-DRYRUN-DNS-EGRESS).
  */
@@ -327,8 +331,8 @@ export async function runLibraryGrader(input: {
   /** Parent of the temp dir (default os.tmpdir()). */
   tmpRoot?: string;
   /**
-   * Start the child as NETWORK_SANDBOX_PREFIX + argv (a user + network + mount namespace with /run hidden: no
-   * route out and no name resolution). Default false:
+   * Start the child as NETWORK_SANDBOX_PREFIX + argv (a user + network + mount namespace with /run hidden and
+   * privilege dropped over that mount namespace: no route out, no name resolution). Default false:
    * `tma eval grader prove` keeps its behaviour. The studio dry run always sets it (C5-T10, Q-C5-2b = A).
    */
   isolateNetwork?: boolean;

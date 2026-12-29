@@ -9,11 +9,12 @@
 // `dryRunGrade` -> graders.ts `runGraders` + `caseVerdict`): the request becomes a one-grader in-memory case and
 // the output a `--trace` file. A code grader is a tma-grader/1 library grader run by eval/prove.ts
 // `runLibraryGrader` (the runner of `tma eval grader prove`: argv, no shell, minimal child env), here always in
-// a Linux user + network + mount namespace with /run hidden (prove.ts NETWORK_SANDBOX_PREFIX: no route out and no
-// name resolution, also through a resolver unix socket such as systemd-resolved's). Before the first code grader,
-// a probe runs inside the same sandbox and checks the property itself (getaddrinfo, DNS over UDP and TCP, no unix
-// socket under /run); when it does not hold, the route answers 503 network_sandbox_unavailable and runs nothing
-// (fail closed). A judge grader
+// a Linux user + network + mount namespace with /run hidden and privilege dropped over that mount namespace
+// (prove.ts NETWORK_SANDBOX_PREFIX: no route out, no name resolution also through a resolver unix socket such as
+// systemd-resolved's, and no way to unmount the tmpfs over /run). Before the first code grader, a probe runs
+// inside the same sandbox and checks the property itself (umount fails and no socket appears under /run,
+// getaddrinfo, DNS over UDP and TCP); when it does not hold, the route answers 503 network_sandbox_unavailable
+// and runs nothing (fail closed). A judge grader
 // is eval/judge.ts `makeJudgeGrader` with the kit's JudgeFn; its model must pass `privateTextJudgeModelAllowed`
 // and its route must be an A11 route (A11 Q1 = B), checked here BEFORE any temp dir, process or judge call.
 //
@@ -59,9 +60,10 @@ export interface DryRunOptions {
   tmpRoot?: string;
   /**
    * The network sandbox of a code grader (Q-C5-2b = A, "no network"). A code grader always runs as
-   * NETWORK_SANDBOX_PREFIX + argv. `probe` says whether the sandbox holds on this host (default:
-   * `probeNetworkSandboxOnce`, once, cached); when it says no, the route answers 503 network_sandbox_unavailable
-   * and runs nothing. Tests inject `probe` and `spawnImpl` (argv capture).
+   * NETWORK_SANDBOX_PREFIX + argv (with the nested user namespace that drops privilege over the mount namespace).
+   * `probe` says whether the sandbox holds on this host (default: `probeNetworkSandboxOnce`, once, cached); when
+   * it says no, the route answers 503 network_sandbox_unavailable and runs nothing. Tests inject `probe` and
+   * `spawnImpl` (argv capture).
    */
   networkSandbox?: { probe?: () => Promise<boolean>; spawnImpl?: GraderSpawn };
 }
@@ -71,13 +73,14 @@ let probeCache: Promise<boolean> | null = null;
 
 /**
  * The probe that runs inside the sandbox (python3 -I, the runtime of a code grader). It prints "sealed" only when
- * every way out for a name fails: getaddrinfo, TCP and UDP to port 53 (a documentation address, RFC 5737, and the
- * systemd-resolved stub 127.0.0.53), UDP over IPv6, and no unix socket under /run or /var/run (a network namespace
- * does not block a path unix socket: nsswitch 'resolve' talks to /run/systemd/resolve/io.systemd.Resolve).
- * A TCP connect counts as cut only with ENETUNREACH or EADDRNOTAVAIL (a timeout can mean a route exists).
- * Any other outcome, or an error of the probe itself, is "open".
+ * the sandbox cannot be reopened and every way out for a name fails: umount2(MNT_DETACH) and umount of /run (and
+ * /var/run when it is not a link) fail and no unix socket appears under /run or /var/run, getaddrinfo fails, TCP
+ * and UDP to port 53 fail (a documentation address, RFC 5737, and the systemd-resolved stub 127.0.0.53), and UDP
+ * over IPv6 fails. A network namespace does not block a path unix socket: nsswitch 'resolve' talks to
+ * /run/systemd/resolve/io.systemd.Resolve. A TCP connect counts as cut only with ENETUNREACH or EADDRNOTAVAIL (a
+ * timeout can mean a route exists). Any other outcome, or an error of the probe itself, is "open".
  */
-export const NETWORK_SANDBOX_PROBE_PY = `import errno, os, socket, stat, sys
+export const NETWORK_SANDBOX_PROBE_PY = `import ctypes, errno, os, socket, stat, sys
 cut = (errno.ENETUNREACH, errno.EADDRNOTAVAIL)
 def tcp(addr):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -114,10 +117,28 @@ def no_unix_socket():
                 except OSError:
                     pass
     return True
+def reopened():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    libc.umount2.restype = ctypes.c_int
+    libc.umount.argtypes = [ctypes.c_char_p]
+    libc.umount.restype = ctypes.c_int
+    targets = ['/run']
+    if os.path.lexists('/var/run') and not os.path.islink('/var/run'):
+        targets.append('/var/run')
+    for p in targets:
+        for fn, args in ((libc.umount2, (p.encode(), 2)), (libc.umount, (p.encode(),))):
+            ctypes.set_errno(0)
+            try:
+                if fn(*args) == 0:
+                    return True
+            except Exception:
+                pass
+    return not no_unix_socket()
 ok = all([
     tcp(('192.0.2.1', 53)), tcp(('127.0.0.53', 53)),
     udp(socket.AF_INET, ('192.0.2.1', 53)), udp(socket.AF_INET, ('127.0.0.53', 53)), udp(socket.AF_INET6, ('2001:db8::1', 53)),
-    name(), no_unix_socket(),
+    name(), no_unix_socket(), not reopened(),
 ])
 print('sealed' if ok else 'open')
 `;
@@ -125,7 +146,7 @@ print('sealed' if ok else 'open')
 /**
  * Run the probe once inside `prefix` (default NETWORK_SANDBOX_PREFIX): true only when it exits 0 and prints
  * "sealed". False when the sandbox cannot start (no Linux, no unshare, user namespaces off, RestrictNamespaces)
- * or when it starts but name resolution or the network still works.
+ * or when it starts but the sandbox can be reopened, name resolution or the network still works.
  */
 export function probeNetworkSandboxOnce(prefix: readonly string[] = NETWORK_SANDBOX_PREFIX): Promise<boolean> {
   return new Promise((res) => {
