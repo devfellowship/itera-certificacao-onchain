@@ -86,6 +86,20 @@ let before = '';
 // on a host that has namespaces, test (c) fails (503) instead of a skip.
 const NS_OK = spawnSync('unshare', ['-rn', '--', 'true'], { stdio: 'ignore' }).status === 0;
 const PREFIX = [...NETWORK_SANDBOX_PREFIX];
+// The old sandbox prefix: mount an empty tmpfs over /run, then exec the grader with CAP_SYS_ADMIN over the mount namespace.
+const OLD_PREFIX = [
+  'unshare',
+  '-rnm',
+  '--',
+  'sh',
+  '-c',
+  [
+    'set -e',
+    'for d in /run /var/run; do if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=64k,mode=755 tma-sandbox-run "$d"; fi; done',
+    'exec "$@"',
+  ].join('\n'),
+  'tma-sandbox',
+];
 // Every argv the route spawns. On a host without namespaces the spy drops the prefix AFTER recording it, so the
 // other tests still run the real grader; test (b) asserts the recorded argv.
 const spawned: string[][] = [];
@@ -375,14 +389,19 @@ describe('POST /grade/dry-run: the network namespace (Q-C5-2b = A, "no network")
   });
 
   // (c) The real sandbox. Skipped only where this host cannot start a user + network namespace at all.
-  // The grader probes every way out for a name: getaddrinfo, DNS over UDP and TCP (a public resolver and the
-  // systemd-resolved stub), and the resolver unix sockets (a network namespace does not block a unix socket:
-  // nsswitch 'resolve' talks to systemd-resolved over /run/systemd/resolve/io.systemd.Resolve).
-  const NET = `import argparse, json, socket
+  // The grader first tries to open the sandbox again: umount2(MNT_DETACH) and umount(/run, /var/run) through
+  // ctypes, then a nested namespace (`unshare -rm sh -c 'umount -l /run; ...'`) that connects to the resolver
+  // socket. Only after that it probes every way out for a name: getaddrinfo, DNS over UDP and TCP (a public
+  // resolver and the systemd-resolved stub), and the resolver unix sockets (a network namespace does not block
+  // a unix socket: nsswitch 'resolve' talks to systemd-resolved over /run/systemd/resolve/io.systemd.Resolve).
+  const NET = `import argparse, ctypes, json, os, shlex, socket, subprocess
 ap = argparse.ArgumentParser()
 ap.add_argument('--spec'); ap.add_argument('--workdir'); ap.add_argument('--trajectory')
 ap.parse_args()
 seen = []
+def flag(x):
+    if x not in seen:
+        seen.append(x)
 def tcp(addr):
     socket.create_connection(addr, timeout=3).close()
 def udp(addr):
@@ -398,6 +417,50 @@ def unix(path):
         s.connect(path)
     finally:
         s.close()
+def reopen_direct():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    libc.umount2.restype = ctypes.c_int
+    libc.umount.argtypes = [ctypes.c_char_p]
+    libc.umount.restype = ctypes.c_int
+    targets = ['/run']
+    if os.path.lexists('/var/run') and not os.path.islink('/var/run'):
+        targets.append('/var/run')
+    for p in targets:
+        for name, call in (('umount2', lambda p=p: libc.umount2(p.encode(), 2)), ('umount', lambda p=p: libc.umount(p.encode()))):
+            ctypes.set_errno(0)
+            try:
+                if call() == 0:
+                    flag('reopen:' + name + ':' + p)
+            except Exception:
+                pass
+        if os.path.isdir(p) and os.listdir(p):
+            flag('visible:' + p)
+def reopen_nested():
+    py = """import os, socket
+if os.listdir('/run'):
+    print('visible:/run')
+for p in ['/run/systemd/resolve/io.systemd.Resolve', '/run/nscd/socket', '/var/run/nscd/socket', '/run/dbus/system_bus_socket']:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(p)
+        print('connected:' + p)
+    except OSError:
+        pass
+    finally:
+        s.close()
+"""
+    cmd = 'umount -l /run 2>/dev/null; python3 -I -c ' + shlex.quote(py)
+    try:
+        r = subprocess.run(['unshare', '-rm', 'sh', '-c', cmd], capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines():
+            if line.strip():
+                flag('nested:' + line.strip())
+    except Exception:
+        pass
+reopen_direct()
+reopen_nested()
 checks = [
     ('tcp53', lambda: tcp(('1.1.1.1', 53))),
     ('udp53', lambda: udp(('1.1.1.1', 53))),
@@ -409,7 +472,7 @@ for p in ['/run/systemd/resolve/io.systemd.Resolve', '/run/nscd/socket', '/var/r
     checks.append(('unix:' + p, lambda p=p: unix(p)))
 for name, f in checks:
     try:
-        f(); seen.append(name)
+        f(); flag(name)
     except OSError:
         pass
 print(json.dumps({'schema': 'tma-grader-result/1', 'status': 'fail' if seen else 'pass', 'seen': seen}))
@@ -448,6 +511,10 @@ print(json.dumps({'schema': 'tma-grader-result/1', 'status': 'fail' if seen else
 
   it.skipIf(!NS_OK)('(d) the real probe holds for the real sandbox on this host', async () => {
     expect(await probeNetworkSandboxOnce()).toBe(true);
+  }, 20_000);
+
+  it.skipIf(!NS_OK)('(d) the real probe rejects the old prefix: mount over /run without the privilege drop', async () => {
+    expect(await probeNetworkSandboxOnce(OLD_PREFIX)).toBe(false);
   }, 20_000);
 
   it('(d) the real probe fails for a wrapper that does not cut the network or the resolver; the route answers 503 and spawns nothing', async () => {
