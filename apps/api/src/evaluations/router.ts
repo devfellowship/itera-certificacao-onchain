@@ -195,6 +195,8 @@ export function createEvaluationsV2Router(deps: EvaluationsRouterDeps): Router {
           feeSol: lamportsToSol(e.feeLamports),
           feeUsd: e.feeUsd,
           tasks: e.tasks.map((t) => ({ id: t.taskId, slug: t.slug, name: t.name })),
+          // The same shape as GET /tasks/:idOrSlug/evaluations, so a list can show the model.
+          model: e.modelId ? { id: e.modelId } : null,
           counts: { pass: e.passCount, fail: e.failCount, invalid: e.invalidCount },
           score: e.score,
           status: e.status,
