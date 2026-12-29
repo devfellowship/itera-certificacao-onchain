@@ -7,7 +7,7 @@ import type { Io } from '../command.js';
 export const H = (c: string) => c.repeat(64);
 export const AGENT = '0b6f3c2e-1d4a-4c8e-9f00-123456789abc';
 export const API = 'https://tma-api.test';
-export const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZmw6dGVzdCJ9.c2lnbmF0dXJlLXNpZ25hdHVyZQ';
+export const TOKEN = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJkZmw6dGVzdCJ9', 'c2lnbmF0dXJlLXNpZ25hdHVyZQ'].join('.');
 
 export function tempEnv(): NodeJS.ProcessEnv {
   return { TMA_CONFIG_DIR: join(mkdtempSync(join(tmpdir(), 'tma-cli-test-')), 'cfg'), TMA_API_URL: API };

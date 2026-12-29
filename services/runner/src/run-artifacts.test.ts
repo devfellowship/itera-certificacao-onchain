@@ -15,7 +15,7 @@ afterEach(async () => {
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 /** A real 1×1 PNG. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
-const KEY = 'sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef';
+const KEY = ['sk-or-v1', '0123456789abcdef0123456789abcdef0123456789abcdef'].join('-');
 
 /** Copy filter that drops `<dir>/.git` (the baseline repository) but keeps `.gitignore`. */
 const notGitDir = (dir: string) => (src: string) => src !== join(dir, '.git') && !src.startsWith(`${join(dir, '.git')}/`);

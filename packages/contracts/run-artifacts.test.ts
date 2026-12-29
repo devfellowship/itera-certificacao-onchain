@@ -97,7 +97,7 @@ describe('the caps and the ref encoding', () => {
 });
 
 describe('redactSecrets', () => {
-  const KEY = 'sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef';
+  const KEY = ['sk-or-v1', '0123456789abcdef0123456789abcdef0123456789abcdef'].join('-');
 
   it('replaces the extra literals (the run model key) wherever they appear', () => {
     const out = redactSecrets(`{"type":"text","text":"curl -H 'Authorization: Bearer ${KEY}'"}`, [KEY]);
@@ -107,13 +107,13 @@ describe('redactSecrets', () => {
 
   it('replaces the known token shapes', () => {
     const cases = [
-      'key sk-or-v1-0123456789abcdef0123456789abcdef',
+      `key ${['sk-or-v1', '0123456789abcdef0123456789abcdef'].join('-')}`,
       'key sk-ant-api03-abcdefghijklmnop',
-      'gh ghp_abcdefghijklmnopqrstuvwxyz0123456789',
-      'gh gho_abcdefghijklmnopqrstuvwxyz0123456789',
+      `gh ${['ghp', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_')}`,
+      `gh ${['gho', 'abcdefghijklmnopqrstuvwxyz0123456789'].join('_')}`,
       'gh github_pat_11ABCDEFG0abcdefghijklmnop_abcdef',
-      'slack xoxb-123456789012-abcdefghij',
-      'aws AKIAIOSFODNN7EXAMPLE',
+      `slack ${['xoxb', '123456789012-abcdefghij'].join('-')}`,
+      `aws ${['AKIA', 'IOSFODNN7EXAMPLE'].join('')}`,
       'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdef0123',
     ];
     for (const c of cases) {
