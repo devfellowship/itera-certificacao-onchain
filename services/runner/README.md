@@ -365,9 +365,16 @@ see data on S2/S3 without reading a real trace. `tma studio fixture --out <dir>`
 **`POST /grade/dry-run` (C5-T10, Q-C5-2b = A: dry run only, no network, nothing stored).** With
 `--grader-root <dir>`, one grader of the library grades one posted output and the answer goes back; nothing
 is stored and the temp dir is removed after each call. A code grader always runs in a new Linux user +
-network namespace (`unshare -rn -- python3 <entry> ...`): the child sees only a loopback that is down, so it
-has no route out. At start the service probes `unshare -rn -- true` once (cached). When the probe fails
-(not Linux, no `unshare`, user namespaces off — for example `kernel.apparmor_restrict_unprivileged_userns=1`),
-a dry run with a code grader answers **503 `network_sandbox_unavailable`** and runs nothing (fail closed).
+network + mount namespace (`unshare -rnm -- sh -c '<mount an empty tmpfs over /run>; exec "$@"' ...`):
+the child sees only a loopback that is down, so it has no route out, and `/run` is empty, so no resolver unix
+socket (systemd-resolved `/run/systemd/resolve`, nscd, avahi, dbus) is reachable. A network namespace alone
+does not cut name resolution: with nsswitch `resolve`, `getaddrinfo` talks to systemd-resolved over a unix
+socket (TMA-DRYRUN-DNS-EGRESS). The grader root and the temp dir must be outside `/run`. Before the first
+code grader the service runs a probe inside the same sandbox once (cached): it checks that `getaddrinfo`
+fails, that TCP and UDP to port 53 fail (also to the resolved stub 127.0.0.53), and that no unix socket is
+under `/run`. When the probe fails (not Linux, no `unshare`, user namespaces off — for example
+`kernel.apparmor_restrict_unprivileged_userns=1` or systemd `RestrictNamespaces=yes` — or name resolution
+still works), a dry run with a code grader answers **503 `network_sandbox_unavailable`** and runs nothing
+(fail closed).
 A judge grader starts no child process and is not affected. `tma eval grader prove` keeps its behaviour (no
 namespace) unless a caller passes `isolateNetwork: true` to `runLibraryGrader`.

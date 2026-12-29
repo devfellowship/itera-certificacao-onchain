@@ -173,10 +173,27 @@ export function parseAnswer(stdout: string): boolean | null {
 }
 
 /**
- * The argv prefix that starts a grader in a new Linux user + network namespace: the child sees only a loopback
- * that is down, so it has no route out (Q-C5-2b = A, "no network"). Used by the studio dry run (C5-T10).
+ * The fixed script that runs inside the new mount namespace before the grader: it mounts an empty tmpfs over
+ * /run (and over /var/run when it is not a link to /run), then execs the grader argv ("$@", no shell parsing).
+ * A failed mount stops here: the grader does not run (fail closed).
  */
-export const NETWORK_SANDBOX_PREFIX: readonly string[] = ['unshare', '-rn', '--'];
+export const NETWORK_SANDBOX_SCRIPT = [
+  'set -e',
+  'for d in /run /var/run; do if [ -d "$d" ] && [ ! -L "$d" ]; then mount -t tmpfs -o size=64k,mode=755 tma-sandbox-run "$d"; fi; done',
+  'exec "$@"',
+].join('\n');
+
+/**
+ * The argv prefix that starts a grader in a new Linux user + network + mount namespace (Q-C5-2b = A, "no network").
+ * - The network namespace: the child sees only a loopback that is down, so it has no route out (no TCP, no UDP,
+ *   no DNS to a server, no systemd-resolved stub on 127.0.0.53; abstract unix sockets are per namespace).
+ * - The mount namespace hides /run: a network namespace does NOT block a path unix socket, and nsswitch
+ *   'resolve' / 'mdns' / nscd resolve a name through /run/systemd/resolve, /run/avahi-daemon, /run/nscd or
+ *   /run/dbus. With /run empty, getaddrinfo has no way out, and no other host socket (docker, dbus) is reachable.
+ * The grader dir and the temp dir must be outside /run (they are hidden too; the grader then fails, closed).
+ * Used by the studio dry run (C5-T10, TMA-DRYRUN-DNS-EGRESS).
+ */
+export const NETWORK_SANDBOX_PREFIX: readonly string[] = ['unshare', '-rnm', '--', 'sh', '-c', NETWORK_SANDBOX_SCRIPT, 'tma-sandbox'];
 
 /** The spawn function of a grader child (injectable for tests). */
 export type GraderSpawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
@@ -310,7 +327,8 @@ export async function runLibraryGrader(input: {
   /** Parent of the temp dir (default os.tmpdir()). */
   tmpRoot?: string;
   /**
-   * Start the child as `unshare -rn -- <argv...>` (a user + network namespace, no route out). Default false:
+   * Start the child as NETWORK_SANDBOX_PREFIX + argv (a user + network + mount namespace with /run hidden: no
+   * route out and no name resolution). Default false:
    * `tma eval grader prove` keeps its behaviour. The studio dry run always sets it (C5-T10, Q-C5-2b = A).
    */
   isolateNetwork?: boolean;
